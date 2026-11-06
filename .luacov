@@ -1,0 +1,7 @@
+return {
+  include = {
+    'lua/img$',
+    'lua/img/placement$',
+  },
+  tick = true,
+}
