@@ -22,17 +22,21 @@ All tasks use `mise`:
 - `mise run fmt` — format with stylua
 - `mise run fmt:check` — check formatting
 - `mise run lint` — type-check with `emmylua_check` (warnings are errors)
-- `mise run test` — run busted against Neovim nightly (the only version with
+- `mise run test` — run the specs against Neovim nightly (the only version with
   `vim.ui.img`)
-- `mise run test:all` — currently nightly only
-- `mise run test:coverage` — test with luacov
-- `mise run ci` — `fmt:check` → `lint` → `test:all`
+- `mise run test:version [--coverage] <version>` — run the specs against one
+  Neovim version, which mise installs first (`nightly` is refreshed when its tag
+  moves)
+- `mise run test:coverage` — run the nightly specs with line coverage
+- `mise run ci` — `fmt:check` → `lint` → `test`
 
-Run one spec file directly after `mise run test:prepare`:
+The specs run on test.nvim's own runner, so the suite needs no Lua, luarocks,
+or busted install. Run one spec file, or narrow by case name, by invoking the
+vendored file directly:
 
 ```sh
-eval $(nvimv env nightly)
-busted spec/img_spec.lua
+mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lua spec/img_spec.lua
+mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lua --filter 'tab switch'
 ```
 
 ## Architecture
@@ -45,10 +49,12 @@ busted spec/img_spec.lua
   resolution, window/editor anchors, clipping, and lifecycle tests.
 - **`spec/img_viewport_spec.lua`** — child-nvim tests for real window geometry,
   `WinScrolled`, tab switches, window placements, and buffer-wipe cleanup.
-- **`lua/img/_test/`** — child-nvim RPC harness and helpers.
-- **`library/busted`** — a git submodule of LuaCATS/busted, providing busted type
-  stubs for the Lua language server (stylua-ignored). Initialize it after cloning
-  with `git submodule update --init --recursive`.
+- **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
+  RPC harness, runner, and coverage), vendored by `nvim-bundle` from
+  `nvim-bundle.json`. The file is generated and stylua-ignored, so change the
+  pin and run `nvim-bundle install` rather than editing it. Specs import the
+  spec API from it, i.e., `describe`, `it`, and `assert` are locals, not
+  busted globals. Its `assert.deep_equal` takes `(got, want)`.
 
 The canvas, PNG encoder, bitmap text, and camera math live in `canvas.nvim`.
 The combined demo lives in that repository under `examples/canvas.lua`; it uses
@@ -58,9 +64,9 @@ never load a downstream consumer.
 
 ## Test environment
 
-The host (busted runner) nvim does not dispatch `WinScrolled`, so the viewport
-spec runs in a child `nvim --headless --embed` via `lua/img/_test/nvim.lua`.
-The child has a real event loop driven by RPC, so viewport autocmds fire
+The host (test runner) nvim does not dispatch `WinScrolled`, so the viewport
+spec runs in a child `nvim --headless --embed` via the vendored `test.Nvim`
+harness. The child has a real event loop driven by RPC, so viewport autocmds fire
 naturally.
 
 Two scheduling details shape those tests:
@@ -69,7 +75,7 @@ Two scheduling details shape those tests:
 2. `WinScrolled` callbacks run on the round-trip after the one that scrolls.
 
 Assertions therefore read state in a chunk distinct from the one that caused
-the move. Every `exec_func` closure is `string.dump`'d with no upvalues, so
+the move. Every `Nvim:run` closure is `string.dump`'d with no upvalues, so
 shared state lives in child globals.
 
 The whole suite is self-contained. There is no search for a sibling checkout

@@ -7,17 +7,9 @@
 --- Host-side img tests.
 
 local Img = require 'img'
-
--- Under `busted --coverage`, luacov's tick interval flushes every 100 hits, but
--- the parent test process exits through Neovim rather than Lua's os.exit, so
--- the final partial batch would be lost without this save.
-if package.loaded['luacov.runner'] then
-  ---@type { save_stats: fun() }
-  local runner = package.loaded['luacov.runner']
-  vim.api.nvim_create_autocmd('VimLeavePre', {
-    callback = function() runner.save_stats() end,
-  })
-end
+local Test = require 'img.vendor.test'
+local describe, it = Test.describe, Test.it
+local assert = Test.assert
 
 -- Raw bytes for the backend; real PNG bytes always carry this signature.
 local PNG = '\137PNG\r\n\26\nDATA'
@@ -94,19 +86,19 @@ describe('img', function()
       local saved = vim.ui.img
       local ok, err = pcall(function()
         vim.ui.img = nil
-        assert.is_false(Img.available())
+        assert.equal(Img.available(), false)
 
         vim.ui.img = { set = function() end }
-        assert.is_true(Img.available())
+        assert.equal(Img.available(), true)
 
         vim.ui.img._supported = function() return false end
-        assert.is_false(Img.available())
+        assert.equal(Img.available(), false)
 
         vim.ui.img._supported = function() return true end
-        assert.is_true(Img.available())
+        assert.equal(Img.available(), true)
 
         vim.ui.img._supported = function() error 'probe failed' end
-        assert.is_false(Img.available())
+        assert.equal(Img.available(), false)
       end)
       vim.ui.img = saved
       if not ok then error(err) end
@@ -127,12 +119,12 @@ describe('img', function()
             height = 2,
           }
 
-          assert.are.same(PNG, bytes)
+          assert.deep_equal(bytes, PNG)
           assert.is_nil(err)
-          assert.are.same(1, #calls)
-          assert.are.same('set', calls[1].kind)
-          assert.are.same(PNG, calls[1].data)
-          assert.are.same({ row = 1, col = 1, width = 4, height = 2, zindex = 0 }, calls[1].opts)
+          assert.deep_equal(#calls, 1)
+          assert.deep_equal(calls[1].kind, 'set')
+          assert.deep_equal(calls[1].data, PNG)
+          assert.deep_equal(calls[1].opts, { row = 1, col = 1, width = 4, height = 2, zindex = 0 })
 
           image:delete()
         end)
@@ -146,10 +138,10 @@ describe('img', function()
           local image = Img.new { bufnr = 0 }
 
           image:update { src = PNG }
-          assert.are.same(0, #calls)
+          assert.deep_equal(#calls, 0)
 
           image:update { row = 0, col = 0, width = 4, height = 2 }
-          assert.are.same(1, #calls)
+          assert.deep_equal(#calls, 1)
 
           image:delete()
         end)
@@ -162,15 +154,15 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.new { bufnr = 0 }
           image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-          assert.are.same('set', calls[1].kind)
-          assert.are.same(1, calls[1].opts.row)
+          assert.deep_equal(calls[1].kind, 'set')
+          assert.deep_equal(calls[1].opts.row, 1)
 
           image:update { row = 1 }
 
-          assert.are.same(2, #calls)
-          assert.are.same('update', calls[2].kind)
-          assert.are.same(1, calls[2].id)
-          assert.are.same(2, calls[2].opts.row)
+          assert.deep_equal(#calls, 2)
+          assert.deep_equal(calls[2].kind, 'update')
+          assert.deep_equal(calls[2].id, 1)
+          assert.deep_equal(calls[2].opts.row, 2)
 
           image:delete()
         end)
@@ -189,12 +181,12 @@ describe('img', function()
           -- The replacement is placed before the old placement is deleted:
           -- deleting first would let the terminal paint one frame without the
           -- image, which reads as a flicker during animation.
-          assert.are.same(3, #calls)
-          assert.are.same('set', calls[2].kind)
-          assert.are.same(PNG .. 'FRAME-1', calls[2].data)
-          assert.are.same('del', calls[3].kind)
-          assert.are.same(1, calls[3].id)
-          assert.are.same(calls[1].opts, calls[2].opts)
+          assert.deep_equal(#calls, 3)
+          assert.deep_equal(calls[2].kind, 'set')
+          assert.deep_equal(calls[2].data, PNG .. 'FRAME-1')
+          assert.deep_equal(calls[3].kind, 'del')
+          assert.deep_equal(calls[3].id, 1)
+          assert.deep_equal(calls[2].opts, calls[1].opts)
 
           image:delete()
         end)
@@ -214,11 +206,11 @@ describe('img', function()
             for _ in pairs(live) do
               count = count + 1
             end
-            assert.are.same(1, count, 'exactly one placement alive after frame ' .. i)
+            assert.deep_equal(count, 1, 'exactly one placement alive after frame ' .. i)
           end
 
-          assert.are.same(21, #calls_of(calls, 'set'))
-          assert.are.same(20, #calls_of(calls, 'del'))
+          assert.deep_equal(#calls_of(calls, 'set'), 21)
+          assert.deep_equal(#calls_of(calls, 'del'), 20)
 
           image:delete()
         end)
@@ -235,7 +227,7 @@ describe('img', function()
           image:update { row = 1 }
 
           local kinds = vim.tbl_map(function(call) return call.kind end, calls)
-          assert.are.same({ 'set', 'update' }, kinds)
+          assert.deep_equal(kinds, { 'set', 'update' })
 
           image:delete()
         end)
@@ -248,10 +240,10 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.new { bufnr = 0 }
           image:update { src = PNG, row = 0, col = 0, width = 4, height = 2, zindex = 5 }
-          assert.are.same(5, calls[1].opts.zindex)
+          assert.deep_equal(calls[1].opts.zindex, 5)
 
           image:update { zindex = 9 }
-          assert.are.same(9, calls[#calls].opts.zindex)
+          assert.deep_equal(calls[#calls].opts.zindex, 9)
 
           image:delete()
         end)
@@ -264,13 +256,13 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.new { bufnr = 0 }
           image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-          assert.are.same(1, #calls_of(calls, 'set'))
+          assert.deep_equal(#calls_of(calls, 'set'), 1)
 
           local win2 = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
           image:update {}
 
-          assert.are.same(2, #calls_of(calls, 'set'))
-          assert.are.same(1, #calls_of(calls, 'update'))
+          assert.deep_equal(#calls_of(calls, 'set'), 2)
+          assert.deep_equal(#calls_of(calls, 'update'), 1)
 
           vim.api.nvim_win_close(win2, true)
           image:delete()
@@ -290,7 +282,7 @@ describe('img', function()
           vim.api.nvim_win_close(win2, true)
           image:update {}
 
-          assert.are.same(1, #calls_of(calls, 'del'))
+          assert.deep_equal(#calls_of(calls, 'del'), 1)
 
           image:delete()
         end)
@@ -316,9 +308,9 @@ describe('img', function()
               height = 2,
             }
 
-            assert.are.same('FILEBYTES', bytes)
+            assert.deep_equal(bytes, 'FILEBYTES')
             assert.is_nil(read_err)
-            assert.are.same('FILEBYTES', calls[1].data)
+            assert.deep_equal(calls[1].data, 'FILEBYTES')
 
             image:delete()
           end)
@@ -342,13 +334,13 @@ describe('img', function()
           with_img_stub(stub, function()
             local image = Img.new { bufnr = 0 }
             image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-            assert.are.same(1, #calls)
+            assert.deep_equal(#calls, 1)
 
             local bytes, read_err = image:update { src = path }
 
             assert.is_nil(bytes)
-            assert.is_truthy(read_err)
-            assert.are.same('del', calls[#calls].kind)
+            assert.ok(read_err)
+            assert.deep_equal(calls[#calls].kind, 'del')
 
             image:delete()
           end)
@@ -370,8 +362,8 @@ describe('img', function()
           local count = #calls
           image:update { src = PNG .. 'OTHER', row = 1 }
 
-          assert.are.same('del', calls[count].kind)
-          assert.are.same(count, #calls)
+          assert.deep_equal(calls[count].kind, 'del')
+          assert.deep_equal(#calls, count)
         end)
       end)
     end)
@@ -400,7 +392,7 @@ describe('img', function()
               if autocmd.id == id then live = true end
             end
           end
-          assert.is_false(live, 'autocmd ' .. id .. ' leaked past delete')
+          assert.equal(live, false, 'autocmd ' .. id .. ' leaked past delete')
         end
       end)
     end)
@@ -417,9 +409,9 @@ describe('img', function()
           local image = Img.window { win = win }
           image:update { src = PNG, row = 1, col = 2, width = 4, height = 2 }
 
-          assert.are.same('set', calls[1].kind)
-          assert.are.same(origin.row + 1, calls[1].opts.row)
-          assert.are.same(origin.col + 2, calls[1].opts.col)
+          assert.deep_equal(calls[1].kind, 'set')
+          assert.deep_equal(calls[1].opts.row, origin.row + 1)
+          assert.deep_equal(calls[1].opts.col, origin.col + 2)
           image:delete()
         end)
       end)
@@ -440,9 +432,9 @@ describe('img', function()
           image:update {}
 
           local last = calls[#calls]
-          assert.are.same('update', last.kind)
-          assert.are.same(placed.row, last.opts.row)
-          assert.are.same(placed.col, last.opts.col)
+          assert.deep_equal(last.kind, 'update')
+          assert.deep_equal(last.opts.row, placed.row)
+          assert.deep_equal(last.opts.col, placed.col)
           image:delete()
         end)
       end)
@@ -456,10 +448,10 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.window { win = win }
           image:update { src = PNG, row = 100, col = 0, width = 2, height = 1, clip = 'fit' }
-          assert.are.same(0, #calls)
+          assert.deep_equal(#calls, 0)
 
           image:update { row = 0 }
-          assert.are.same('set', calls[1].kind)
+          assert.deep_equal(calls[1].kind, 'set')
           image:delete()
         end)
       end)
@@ -472,10 +464,10 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.buffer { bufnr = 0 }
           image:update { src = PNG, row = 0, col = 0, width = 2, height = 1, clip = 'fit' }
-          assert.are.same('set', calls[1].kind)
+          assert.deep_equal(calls[1].kind, 'set')
 
           image:update { height = 100 }
-          assert.are.same('del', calls[#calls].kind)
+          assert.deep_equal(calls[#calls].kind, 'del')
           image:delete()
         end)
       end)
@@ -489,13 +481,13 @@ describe('img', function()
           local image = Img.editor {}
           image:update { src = PNG, row = 3, col = 5, width = 4, height = 2 }
 
-          assert.are.same('set', calls[1].kind)
-          assert.are.same(4, calls[1].opts.row)
-          assert.are.same(6, calls[1].opts.col)
+          assert.deep_equal(calls[1].kind, 'set')
+          assert.deep_equal(calls[1].opts.row, 4)
+          assert.deep_equal(calls[1].opts.col, 6)
 
           vim.cmd 'tabnew'
           image:update {}
-          assert.are.same('update', calls[#calls].kind, 'the editor image stays on the grid')
+          assert.deep_equal(calls[#calls].kind, 'update', 'the editor image stays on the grid')
           vim.cmd 'tabclose'
 
           image:delete()
@@ -511,10 +503,10 @@ describe('img', function()
         with_img_stub(stub, function()
           local image = Img.window { win = win }
           image:update { src = PNG, row = 0, col = 0, width = 2, height = 1 }
-          assert.are.same('set', calls[1].kind)
+          assert.deep_equal(calls[1].kind, 'set')
 
           vim.api.nvim_win_close(win, true)
-          assert.are.same('del', calls[#calls].kind)
+          assert.deep_equal(calls[#calls].kind, 'del')
         end)
       end)
     end)
