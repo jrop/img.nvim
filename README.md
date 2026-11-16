@@ -22,8 +22,21 @@ bytes that `canvas:png()` produces, and it does not depend on canvas.
 
 ## Installation
 
-The library is plain Lua. Vendor `lua/img.lua` and `lua/img/placement.lua`, or add
-the repository to your runtimepath.
+Vendor img.nvim into your plugin with
+[nvim-bundle](https://github.com/jrop/nvim-bundle#install):
+
+```sh
+nvim-bundle install jrop/img.nvim img
+```
+
+This bundles `img` and `img.placement` into one file,
+`lua/<your-plugin>/vendor/img.lua`, and records the release it used in
+`nvim-bundle.json`. Your code loads it with
+`require '<your-plugin>.vendor.img'`. Append `@<tag>` to the repository to pin
+another release, and run `nvim-bundle update img` to move to the newest one.
+
+The library is plain Lua, so adding the repository to your runtimepath also
+works, in which case it loads as `require 'img'`.
 
 ## Placement API
 
