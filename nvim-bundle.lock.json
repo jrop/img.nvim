@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "test": {
-      "built_with": "0.4.1",
+      "built_with": "0.5.0",
       "commit": "4cbcb69e00e62ae9072c8df546bf66d293fc24c6",
       "entry": "test",
       "kind": "tag",
