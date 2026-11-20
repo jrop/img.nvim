@@ -5,8 +5,16 @@
 Neovim image placement in plain Lua:
 
 - **`lua/img.lua`** translates a buffer-, window-, or editor-anchored image
-  (0-based row/col plus a screen-cell box) into `vim.ui.img` placements.
-- **`lua/img/placement.lua`** supplies the three slot resolvers.
+  (0-based row/col plus a screen-cell box) into kitty graphics placements.
+- **`lua/img/placement.lua`** supplies the three slot resolvers, which crop a
+  box to the region it may paint in.
+- **`lua/img/kitty.lua`** writes the protocol's messages to the terminal.
+- **`lua/img/source.lua`** checks the pixels a caller names.
+- **`lua/img/tty.lua`** reads the terminal's cell size in pixels.
+
+It supports Neovim 0.10 and newer, and talks to the terminal itself rather than
+through `vim.ui.img`, so it can crop: an image partly scrolled out of a window
+shows the part still inside it.
 
 The canvas, color, font, and math modules moved to the separate `canvas.nvim`
 project, which lives in a sibling checkout at `../canvas.nvim`. This repository
@@ -22,8 +30,7 @@ All tasks use `mise`:
 - `mise run fmt` — format with stylua
 - `mise run fmt:check` — check formatting
 - `mise run lint` — type-check with `emmylua_check` (warnings are errors)
-- `mise run test` — run the specs against Neovim nightly (the only version with
-  `vim.ui.img`)
+- `mise run test` — run the specs against Neovim nightly
 - `mise run test:version [--coverage] <version>` — run the specs against one
   Neovim version, which mise installs first (`nightly` is refreshed when its tag
   moves)
@@ -41,14 +48,44 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
 
 ## Architecture
 
-- **`lua/img.lua`** — placement facade: `available`, `buffer`, `window`,
-  `editor`, `new`, `update`, `delete`.
+- **`lua/img.lua`** — placement facade: `available`, `cell_size`, `png`, `rgba`, `file`,
+  `buffer`, `window`, `editor`, `new`, `update`, `delete`. It owns the
+  slot-to-placement map, uploads a source once per change, and puts on every
+  projection.
 - **`lua/img/placement.lua`** — `buffer`, `window`, and `editor` slot resolvers.
-  They return screen cells; the facade owns the placement map and drawing loop.
-- **`spec/img_spec.lua`** — host-side placement calls, partial updates, source
-  resolution, window/editor anchors, clipping, and lifecycle tests.
+  Each takes an `img.Box`, finds where the whole image would be on screen and
+  the region it may paint in, and returns their overlap with the matching
+  source rectangle. With `under_floats`, it also subtracts the floats stacked
+  above the image's window, so one box can become several pieces. Resolvers
+  return the pieces grouped by window (or `editor`), and the facade numbers
+  them, so a piece that stays keeps its placement.
+- **`lua/img/kitty.lua`** — the protocol messages (upload, put, delete, query)
+  and the one write path to the terminal. It also picks how pixels travel: as a
+  file the terminal reads when it is local, or as base64 over SSH. Inside tmux,
+  it wraps each write for passthrough, offsets puts by the pane's position, and
+  sets and restores the pane's `allow-passthrough`.
+- **`lua/img/tty.lua`** — the terminal window's geometry: `cell_size`, read
+  from the window size the kernel holds (`ioctl(TIOCGWINSZ)` through the FFI).
+  Neovim's UI keeps CSI 16 t replies to itself, so `TermResponse` never sees
+  them. `_window` is the one system call, which the specs replace.
+- **`lua/img/source.lua`** — the `img.Source` constructors, which check the
+  bytes and record the pixel size that cropping needs.
+- **`examples/img.lua`** — a runnable demo (`:luafile %`) of a buffer image
+  that crops on scroll and an animated window badge, using inline RGBA.
+- **`examples/minimap.lua`** — a runnable code minimap of its own source, drawn
+  as a window image from treesitter highlight colors.
+- **`spec/terminal.lua`** — a fake kitty terminal. It parses what img writes
+  into uploaded images and placements, so specs assert what is on screen. With
+  `Terminal.with { window = { rows, cols, width, height } }`, it reports that
+  window size in cells and pixels; without `window`, Neovim's output is not a
+  terminal. With `Terminal.with { tmux = Terminal.tmux_pane(id) }`, it also
+  stands in for one tmux pane: the `tmux` CLI's answers, passthrough unwrapping, and the pane's
+  `allow-passthrough` option.
+- **`spec/img_spec.lua`** — host-side sources, uploads, cropping, partial
+  updates, window/editor anchors, the terminal probe, and lifecycle tests.
 - **`spec/img_viewport_spec.lua`** — child-nvim tests for real window geometry,
-  `WinScrolled`, tab switches, window placements, and buffer-wipe cleanup.
+  `WinScrolled`, cropping on a real scroll, tab switches, window placements, and
+  buffer-wipe cleanup.
 - **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
   RPC harness, runner, and coverage), vendored by `nvim-bundle` from
   `nvim-bundle.json`. The file is generated and stylua-ignored, so change the
@@ -94,4 +131,8 @@ and no optional describe that disappears on a fresh clone.
 - `img` owns the placement-to-window map and the viewport autocmds, so callers
   only state the current cell and box.
 - Keep the package boundary: do not add canvas, color, font, or math modules
-  here. `img` consumes PNG bytes or a path; it never renders them.
+  here. `img` consumes PNG bytes, raw RGBA, or a PNG path; it never renders or
+  decodes them.
+- The specs set `SSH_CONNECTION`, `TMUX`, and `TMUX_PANE` through
+  `Terminal.with`, so no spec depends on the shell that runs the suite, even one
+  inside tmux.

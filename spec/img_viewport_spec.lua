@@ -23,51 +23,41 @@ local before_each, after_each = Test.before_each, Test.after_each
 local Nvim, assert = Test.Nvim, Test.assert
 
 describe('img viewport projection', function()
-  -- vim.ui.img is a 0.13 API; there is nothing to exercise below it.
-  if vim.fn.has 'nvim-0.13' == 0 then return end
-
   --- @type test.Nvim
   local nv
 
-  before_each(function() nv = Nvim.start { rows = 20, columns = 60 } end)
+  before_each(function()
+    nv = Nvim.start { rows = 20, columns = 60 }
+    -- The child's writes go to the same fake terminal the host specs use, and
+    -- the terminal counts as local, as it does for most sessions.
+    nv:run(function(...)
+      local terminal_path = ...
+      _G.term = dofile(terminal_path).new()
+      vim.api.nvim_ui_send = function(s) _G.term:write(s) end
+      vim.env.SSH_CONNECTION, vim.env.SSH_TTY = nil, nil
+      -- A 40x20 PNG header, which is all img reads from a PNG.
+      _G.PNG = '\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\40\0\0\0\20'
+    end, vim.fn.getcwd() .. '/spec/terminal.lua')
+  end)
   after_each(function()
     if nv then nv:stop() end
     nv = nil
   end)
 
-  --- Install the recording vim.ui.img stub in the child.
-  local function install_stub()
-    nv:run(function()
-      _G.calls = {}
-      _G.next_id = 0
-      vim.ui.img = {
-        set = function(data_or_id, opts)
-          if type(data_or_id) == 'string' then
-            _G.next_id = _G.next_id + 1
-            table.insert(_G.calls, { kind = 'set', id = _G.next_id, opts = opts })
-            return _G.next_id
-          end
-          table.insert(_G.calls, { kind = 'update', id = data_or_id, opts = opts })
-          return data_or_id
-        end,
-        get = function() end,
-        del = function(id) table.insert(_G.calls, { kind = 'del', id = id }) end,
-      }
-    end)
-  end
-
-  --- The last stub call, or nil when none happened.
-  local function last_call()
+  --- What the child's terminal shows, top to bottom, without the pixel bytes.
+  --- @return table[]
+  local function visible()
     return nv:run(function()
-      local last = _G.calls[#_G.calls]
-      if not last then return nil end
-      return { kind = last.kind, id = last.id, opts = last.opts, calls = #_G.calls }
+      return vim.tbl_map(function(p)
+        p.data = nil
+        return p
+      end, _G.term:visible())
     end)
   end
 
-  --- Every stub call so far, as plain data for host-side scanning.
-  local function calls()
-    return nv:run(function() return vim.deepcopy(_G.calls) end)
+  --- @return integer
+  local function uploads()
+    return nv:run(function() return _G.term.uploads end)
   end
 
   --- Create a 60-line scratch buffer in the child.
@@ -93,41 +83,9 @@ describe('img viewport projection', function()
     nv:run(function(...)
       local w, h, r, c = ...
       local Img = require 'img'
-      _G.image = Img.new { bufnr = _G.buf }
-      _G.image:update {
-        src = '\137PNG\r\n\26\nPNG',
-        row = r,
-        col = c,
-        width = w,
-        height = h,
-      }
+      _G.image = Img.buffer { bufnr = _G.buf }
+      _G.image:update { src = Img.png(_G.PNG), row = r, col = c, width = w, height = h }
     end, width, height, row, col)
-  end
-
-  --- Create three images spread down the buffer.
-  local function create_three_images()
-    nv:run(function()
-      local Img = require 'img'
-      local PNG = '\137PNG\r\n\26\n'
-      _G.images = {
-        Img.new { bufnr = _G.buf },
-        Img.new { bufnr = _G.buf },
-        Img.new { bufnr = _G.buf },
-      }
-      _G.images[1]:update { src = PNG .. 'A', row = 0, col = 0, width = 11, height = 2 }
-      _G.images[2]:update { src = PNG .. 'B', row = 29, col = 0, width = 12, height = 2 }
-      _G.images[3]:update { src = PNG .. 'C', row = 57, col = 0, width = 13, height = 2 }
-    end)
-  end
-
-  --- Force a projection for all three images.
-  local function project_all()
-    nv:run(function()
-      for _, image in ipairs(_G.images) do
-        image:update {}
-      end
-    end)
-    nv:drain()
   end
 
   --- Scroll the current window so `line` is at the top, then flush events.
@@ -141,186 +99,258 @@ describe('img viewport projection', function()
     nv:drain()
   end
 
+  --- The screen row of a 1-based buffer line in the current window.
+  --- @param line integer
+  --- @return integer
+  local function screen_row(line)
+    return nv:run(
+      function(...) return vim.fn.screenpos(vim.api.nvim_get_current_win(), ..., 1).row end,
+      line
+    )
+  end
+
   it('places the image when its anchor is on screen', function()
-    install_stub()
     make_buffer()
     create_image(3, 2, 0, 0)
 
-    local placed = last_call()
-    assert.ok(placed, 'expected a placement call')
-    assert.deep_equal(placed.kind, 'set')
-    assert.deep_equal(placed.opts.row, 1)
-    assert.deep_equal(placed.opts.col, 1)
-    assert.deep_equal(placed.opts.width, 3)
-    assert.deep_equal(placed.opts.height, 2)
+    local shown = visible()
+    assert.equal(#shown, 1)
+    assert.deep_equal({ shown[1].row, shown[1].col, shown[1].cols, shown[1].rows }, { 1, 1, 3, 2 })
   end)
 
-  it('deletes the placement when the anchor scrolls off-screen, and restores it', function()
-    install_stub()
+  it('crops the image as a real scroll moves its top row out of the window', function()
     make_buffer()
     create_image(3, 2, 0, 0)
-    assert.deep_equal(last_call().kind, 'set')
 
-    -- Scroll the anchor off the top: the placement must be deleted, because
-    -- the terminal would otherwise keep painting it at a stale screen row.
-    scroll_to(60)
-    local scrolled = last_call()
-    assert.deep_equal(scrolled.kind, 'del')
-    assert.deep_equal(scrolled.id, 1)
-
-    -- Scroll back: the placement is recreated, not merely repositioned.
-    scroll_to(1)
-    local restored = last_call()
-    assert.deep_equal(restored.kind, 'set')
-    assert.deep_equal(restored.opts.row, 1)
-  end)
-
-  it('follows a real scroll to the bottom: deletes scrolled-out, places scrolled-in', function()
-    install_stub()
-    make_buffer()
-    create_three_images()
-    project_all()
-
-    -- Settle at the top: the first image is placed, the bottom one is not
-    -- (its anchor never was on screen, so it must have no placement).
-    local settled = calls()
-    local first_id, first_row
-    for _, call in ipairs(settled) do
-      if call.opts and call.opts.width == 11 and call.kind == 'set' then
-        first_id, first_row = call.id, call.opts.row
-      end
-    end
-    assert.ok(first_id, 'expected the top image to be placed after settling')
-    local top_row = nv:run(
-      function() return vim.fn.screenpos(vim.api.nvim_get_current_win(), 1, 1).row end
-    )
-    assert.deep_equal(first_row, top_row)
-
-    local width_of, bottom_ever_placed = {}, false
-    for _, call in ipairs(settled) do
-      if call.kind == 'set' then width_of[call.id] = call.opts.width end
-      if call.id and width_of[call.id] == 13 then bottom_ever_placed = true end
-    end
-    assert.equal(
-      bottom_ever_placed,
-      false,
-      'the bottom image must not be placed while its anchor is off screen'
-    )
-
-    -- Press G with real input: the viewport jumps to the bottom. The image
-    -- that scrolled out must be deleted and the one that scrolled in must be
-    -- placed at the row its anchor projects to.
-    nv:run(function() _G.calls = {} end)
-    nv:input 'G'
+    -- One line up: the image's first row is above the window and its second row
+    -- is still in it, so the lower half of the source shows on the first row.
+    nv:input '<C-e>'
     nv:drain()
 
-    local bottom_row = nv:run(
-      function() return vim.fn.screenpos(vim.api.nvim_get_current_win(), 58, 1).row end
+    local shown = visible()
+    assert.equal(#shown, 1)
+    assert.deep_equal(
+      { shown[1].row, shown[1].rows, shown[1].y, shown[1].h },
+      { screen_row(2), 1, 10, 10 }
     )
-    assert.equal(bottom_row > 0, true, 'the bottom anchor should be on screen after G')
-
-    local moved = calls()
-    local deleted_first, placed_last
-    for _, call in ipairs(moved) do
-      if call.kind == 'del' and call.id == first_id then deleted_first = true end
-      if call.kind == 'set' and call.opts.width == 13 then placed_last = call end
-    end
-    assert.ok(deleted_first, 'expected the scrolled-out image to be deleted')
-    assert.ok(placed_last, 'expected the scrolled-in image to be placed')
-    assert.deep_equal(placed_last.opts.row, bottom_row)
+    assert.equal(uploads(), 1, 'a scroll only moves the placement')
   end)
 
-  it('deletes placements hidden by a new tab, and restores them on return', function()
-    install_stub()
+  it(
+    'hides the image when its anchor scrolls far away, and restores it without uploading',
+    function()
+      make_buffer()
+      create_image(3, 2, 0, 0)
+      assert.equal(#visible(), 1)
+
+      scroll_to(60)
+      assert.deep_equal(visible(), {})
+
+      scroll_to(1)
+      local shown = visible()
+      assert.equal(#shown, 1)
+      assert.equal(shown[1].row, 1)
+      assert.equal(uploads(), 1, 'the terminal kept the pixels while the image was hidden')
+    end
+  )
+
+  it(
+    'follows a real jump to the bottom: hides scrolled-out images, shows scrolled-in ones',
+    function()
+      make_buffer()
+      nv:run(function()
+        local Img = require 'img'
+        _G.images = {}
+        for i, row in ipairs { 0, 29, 57 } do
+          _G.images[i] = Img.buffer { bufnr = _G.buf }
+          _G.images[i]:update {
+            src = Img.png(_G.PNG),
+            row = row,
+            col = 0,
+            width = 10 + i,
+            height = 2,
+          }
+        end
+      end)
+      nv:drain()
+
+      local shown = visible()
+      assert.equal(#shown, 1, 'only the top image is on screen')
+      assert.deep_equal({ shown[1].cols, shown[1].row }, { 11, screen_row(1) })
+
+      -- Press G with real input: the viewport jumps to the bottom. The image that
+      -- scrolled out must be hidden and the one that scrolled in must be shown at
+      -- the row its anchor projects to.
+      nv:input 'G'
+      nv:drain()
+
+      shown = visible()
+      assert.equal(#shown, 1, 'only the bottom image is on screen')
+      assert.deep_equal({ shown[1].cols, shown[1].row }, { 13, screen_row(58) })
+    end
+  )
+
+  it('follows its window when a layout change moves the window without resizing it', function()
     make_buffer()
     create_image(3, 2, 0, 0)
-    local placed = last_call()
-    assert.deep_equal(placed.kind, 'set')
 
-    -- Opening a new tab replaces the whole grid: the old window keeps showing
-    -- the buffer, but nothing it anchors is painted any more, so its placement
-    -- must be deleted.
-    nv:run(function() _G.calls = {} end)
-    nv:run(function() vim.cmd 'tabnew' end)
+    -- With splitright, :vnew shrinks the image's window in place. :wincmd H then
+    -- moves the new window to the far left, which pushes the image's window right
+    -- at the same size and scroll.
+    nv:run(function()
+      _G.win = vim.api.nvim_get_current_win()
+      vim.o.splitright = true
+      vim.cmd 'vnew'
+    end)
     nv:drain()
-    local hidden = calls()
-    local deleted, phantom = {}, false
-    for _, call in ipairs(hidden) do
-      if call.kind == 'del' then deleted[call.id] = true end
-      if call.kind == 'set' then phantom = true end
-    end
-    assert.ok(deleted[placed.id], 'expected the hidden tab placement to be deleted')
-    assert.equal(phantom, false, 'no placement may be created while the window is hidden')
+    nv:run(function() vim.cmd 'wincmd H' end)
+    nv:drain()
 
-    -- Returning to the tab puts the window back on the grid; the placement is
-    -- recreated, not merely repositioned.
-    nv:run(function() _G.calls = {} end)
-    nv:run(function() vim.cmd 'tabprevious' end)
-    nv:drain()
-    local back_row = nv:run(
-      function() return vim.fn.screenpos(vim.api.nvim_get_current_win(), 1, 1).row end
-    )
-    local restored = calls()
-    local placed_again
-    for _, call in ipairs(restored) do
-      if call.kind == 'set' and call.opts.width == 3 then placed_again = call end
-    end
-    assert.ok(placed_again, 'expected the placement to be recreated on return')
-    assert.deep_equal(placed_again.opts.row, back_row)
+    local anchor = nv:run(function() return vim.fn.screenpos(_G.win, 1, 1) end)
+    assert.ok(anchor.col > 1, 'the window moved right')
+    local shown = visible()
+    assert.equal(#shown, 1)
+    assert.deep_equal({ shown[1].row, shown[1].col }, { anchor.row, anchor.col })
   end)
 
-  it('deletes the placement when the buffer is wiped', function()
-    install_stub()
+  it('follows the text when the sign column grows without resizing the window', function()
     make_buffer()
+    nv:run(function() vim.wo.signcolumn = 'auto' end)
     create_image(3, 2, 0, 0)
-    assert.deep_equal(last_call().kind, 'set')
+    nv:drain()
+    assert.equal(visible()[1].col, 1)
 
-    -- Wiping the buffer must tear the placement down even though no explicit
-    -- delete was requested.
-    nv:run(function() vim.api.nvim_buf_delete(_G.buf, { force = true }) end)
-    local wiped = last_call()
-    assert.deep_equal(wiped.kind, 'del')
-    assert.deep_equal(wiped.id, 1)
+    -- With signcolumn=auto, the first sign opens the column and pushes the text
+    -- right, at the same window size and scroll.
+    nv:run(function()
+      local ns = vim.api.nvim_create_namespace 'spec.signs'
+      vim.api.nvim_buf_set_extmark(_G.buf, ns, 5, 0, { sign_text = 'S' })
+    end)
+    nv:drain()
+
+    local anchor = nv:run(function() return vim.fn.screenpos(0, 1, 1) end)
+    assert.ok(anchor.col > 1, 'the sign column opened')
+    assert.equal(visible()[1].col, anchor.col)
   end)
 
-  it('keeps a window placement fixed through a real scroll', function()
-    install_stub()
+  it('under_floats: follows a float as it opens, moves, and closes', function()
     make_buffer()
     nv:run(function()
       local Img = require 'img'
       _G.win = vim.api.nvim_get_current_win()
       _G.image = Img.window { win = _G.win }
       _G.image:update {
-        src = '\137PNG\r\n\26\nPNG',
-        row = 1,
-        col = 2,
-        width = 3,
-        height = 2,
+        src = Img.png(_G.PNG),
+        row = 0,
+        col = 0,
+        width = 10,
+        height = 4,
+        under_floats = true,
       }
     end)
+    nv:drain()
 
-    local placed = last_call()
-    assert.deep_equal(placed.kind, 'set')
+    --- Cells the image shows, and whether any shown cell is inside `cover`.
+    local function shown(cover)
+      local cells, overlaps = 0, false
+      for _, p in ipairs(visible()) do
+        cells = cells + p.rows * p.cols
+        if
+          cover
+          and p.row < cover.row + cover.rows
+          and cover.row < p.row + p.rows
+          and p.col < cover.col + cover.cols
+          and cover.col < p.col + p.cols
+        then
+          overlaps = true
+        end
+      end
+      return cells, overlaps
+    end
+    assert.deep_equal({ shown() }, { 40, false })
+
+    -- Opening the float fires WinNew; nothing calls update.
+    nv:run(
+      function()
+        _G.float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+          relative = 'editor',
+          row = 0,
+          col = 6,
+          width = 4,
+          height = 2,
+        })
+      end
+    )
+    nv:drain()
+    assert.deep_equal({ shown { row = 1, col = 7, rows = 2, cols = 4 } }, { 32, false })
+
+    -- Moving it fires no autocmd, but the redraw moves where its text starts.
+    nv:run(
+      function() vim.api.nvim_win_set_config(_G.float, { relative = 'editor', row = 2, col = 0 }) end
+    )
+    nv:drain()
+    assert.deep_equal({ shown { row = 3, col = 1, rows = 2, cols = 4 } }, { 32, false })
+
+    nv:run(function() vim.api.nvim_win_close(_G.float, true) end)
+    nv:drain()
+    assert.deep_equal({ shown() }, { 40, false })
+  end)
+
+  it('hides placements on a new tab, and restores them on return', function()
+    make_buffer()
+    create_image(3, 2, 0, 0)
+    assert.equal(#visible(), 1)
+
+    -- Opening a new tab replaces the whole grid: the old window keeps showing
+    -- the buffer, but nothing it anchors is painted any more.
+    nv:run(function() vim.cmd 'tabnew' end)
+    nv:drain()
+    assert.deep_equal(visible(), {})
+
+    nv:run(function() vim.cmd 'tabprevious' end)
+    nv:drain()
+    local shown = visible()
+    assert.equal(#shown, 1)
+    assert.equal(shown[1].row, screen_row(1))
+  end)
+
+  it('deletes the image when the buffer is wiped', function()
+    make_buffer()
+    create_image(3, 2, 0, 0)
+    assert.equal(#visible(), 1)
+
+    -- Wiping the buffer must tear the image down even though no explicit delete
+    -- was requested.
+    nv:run(function() vim.api.nvim_buf_delete(_G.buf, { force = true }) end)
+    assert.deep_equal(nv:run(function() return vim.tbl_count(_G.term.images) end), 0)
+  end)
+
+  it('keeps a window placement fixed through a real scroll', function()
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.win = vim.api.nvim_get_current_win()
+      _G.image = Img.window { win = _G.win }
+      _G.image:update { src = Img.png(_G.PNG), row = 1, col = 2, width = 3, height = 2 }
+    end)
+
     local origin = nv:run(function() return vim.fn.screenpos(_G.win, 1, 1) end)
-    assert.deep_equal(placed.opts.row, origin.row + 1)
-    assert.deep_equal(placed.opts.col, origin.col + 2)
+    local placed = visible()[1]
+    assert.deep_equal({ placed.row, placed.col }, { origin.row + 1, origin.col + 2 })
 
     -- Scrolling changes the window's text, not the window rectangle, so the
-    -- placement must be updated in place rather than following the buffer.
+    -- placement stays where it was rather than following the buffer.
     nv:run(function()
       vim.api.nvim_win_set_cursor(_G.win, { 40, 0 })
       vim.cmd 'normal! zt'
     end)
     nv:drain()
 
-    local moved = last_call()
-    assert.deep_equal(moved.kind, 'update')
-    assert.deep_equal(moved.opts.row, placed.opts.row)
-    assert.deep_equal(moved.opts.col, placed.opts.col)
+    local moved = visible()[1]
+    assert.deep_equal({ moved.row, moved.col }, { placed.row, placed.col })
   end)
 
   it('finds the text origin of a bordered float with a winbar', function()
-    install_stub()
     make_buffer()
     nv:run(function()
       _G.float = vim.api.nvim_open_win(_G.buf, false, {
@@ -334,54 +364,32 @@ describe('img viewport projection', function()
       })
       vim.wo[_G.float].winbar = 'bar'
 
-      _G.image = require('img').window { win = _G.float }
-      _G.image:update {
-        src = '\137PNG\r\n\26\nPNG',
-        row = 0,
-        col = 0,
-        width = 2,
-        height = 1,
-      }
+      local Img = require 'img'
+      _G.image = Img.window { win = _G.float }
+      _G.image:update { src = Img.png(_G.PNG), row = 0, col = 0, width = 2, height = 1 }
     end)
 
-    local placed = last_call()
-    assert.deep_equal(placed.kind, 'set')
     local origin = nv:run(function() return vim.fn.screenpos(_G.float, 1, 1) end)
-    assert.deep_equal(placed.opts.row, origin.row)
-    assert.deep_equal(placed.opts.col, origin.col)
+    local placed = visible()[1]
+    assert.deep_equal({ placed.row, placed.col }, { origin.row, origin.col })
   end)
 
   it('keeps an editor placement across a tab switch', function()
-    install_stub()
     make_buffer()
     nv:run(function()
-      _G.image = require('img').editor {}
-      _G.image:update {
-        src = '\137PNG\r\n\26\nPNG',
-        row = 2,
-        col = 3,
-        width = 3,
-        height = 2,
-      }
+      local Img = require 'img'
+      _G.image = Img.editor {}
+      _G.image:update { src = Img.png(_G.PNG), row = 2, col = 3, width = 3, height = 2 }
     end)
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { 3, 4 })
 
-    local placed = last_call()
-    assert.deep_equal(placed.kind, 'set')
-    assert.deep_equal(placed.opts.row, 3)
-    assert.deep_equal(placed.opts.col, 4)
-
-    -- An editor anchor belongs to the screen grid, so the new tab must
-    -- reposition it rather than deleting it.
+    -- An editor anchor belongs to the screen grid, so a new tab keeps it.
     nv:run(function() vim.cmd 'tabnew' end)
     nv:drain()
-    local on_new_tab = last_call()
-    assert.deep_equal(on_new_tab.kind, 'update')
-    assert.deep_equal(on_new_tab.opts.row, 3)
+    assert.equal(visible()[1].row, 3)
 
     nv:run(function() vim.cmd 'tabprevious' end)
     nv:drain()
-    local back = last_call()
-    assert.deep_equal(back.kind, 'update')
-    assert.deep_equal(back.opts.row, 3)
+    assert.equal(visible()[1].row, 3)
   end)
 end)

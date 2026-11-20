@@ -7,12 +7,10 @@
 --- Host-side img tests.
 
 local Img = require 'img'
+local Terminal = dofile 'spec/terminal.lua'
 local Test = require 'img.vendor.test'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
-
--- Raw bytes for the backend; real PNG bytes always carry this signature.
-local PNG = '\137PNG\r\n\26\nDATA'
 
 --------------------------------------------------------------------------------
 -- TEST HELPERS
@@ -30,485 +28,923 @@ local function with_buf(lines, f)
   if not ok then error(err) end
 end
 
---- Install `stub` as vim.ui.img for the duration of `f`.
---- @param stub table
---- @param f fun()
-local function with_img_stub(stub, f)
-  local saved = vim.ui.img
-  vim.ui.img = stub
-  local ok, err = pcall(f)
-  vim.ui.img = saved
-  if not ok then error(err) end
-end
-
---- A stub that records calls, hands out incrementing placement ids, and tracks
---- which placements the backend currently considers live.
---- @return table, table[], table<integer, boolean>
-local function recording_stub()
-  local calls = {} --- @type table[]
-  local live = {} --- @type table<integer, boolean>
-  local next_id = 0
-  local stub = {
-    set = function(data_or_id, opts)
-      if type(data_or_id) == 'string' then
-        next_id = next_id + 1
-        live[next_id] = true
-        table.insert(calls, { kind = 'set', id = next_id, data = data_or_id, opts = opts })
-        return next_id
-      end
-      table.insert(calls, { kind = 'update', id = data_or_id, opts = opts })
-      return data_or_id
-    end,
-    get = function() end,
-    del = function(id)
-      live[id] = nil
-      table.insert(calls, { kind = 'del', id = id })
-      return true
-    end,
-  }
-  return stub, calls, live
-end
-
---- @param calls table[]
---- @param kind string
---- @return table[]
-local function calls_of(calls, kind)
-  return vim.tbl_filter(function(call) return call.kind == kind end, calls)
-end
-
 --------------------------------------------------------------------------------
 -- TESTS
 --------------------------------------------------------------------------------
 
-describe('img', function()
-  describe('available', function()
-    it('reports whether the backend exists and supports images', function()
-      local saved = vim.ui.img
-      local ok, err = pcall(function()
-        vim.ui.img = nil
-        assert.equal(Img.available(), false)
+--- @param n integer
+--- @return string
+local function be32(n)
+  return string.char(
+    math.floor(n / 2 ^ 24) % 256,
+    math.floor(n / 2 ^ 16) % 256,
+    math.floor(n / 2 ^ 8) % 256,
+    n % 256
+  )
+end
 
-        vim.ui.img = { set = function() end }
-        assert.equal(Img.available(), true)
+--- The bytes img inspects in a PNG: the signature and the IHDR size, followed by
+--- `tag` so two fixtures with the same size still differ.
+--- @param width integer
+--- @param height integer
+--- @param tag? string
+--- @return string
+local function png(width, height, tag)
+  return '\137PNG\r\n\26\n\0\0\0\13IHDR' .. be32(width) .. be32(height) .. (tag or '')
+end
 
-        vim.ui.img._supported = function() return false end
-        assert.equal(Img.available(), false)
+--- @param path string
+--- @param bytes string
+local function write_file(path, bytes)
+  local f = assert(io.open(path, 'wb'))
+  f:write(bytes)
+  f:close()
+end
 
-        vim.ui.img._supported = function() return true end
-        assert.equal(Img.available(), true)
+describe('img sources', function()
+  it('reads a PNG source size from its header', function()
+    local source = Img.png(png(400, 300))
+    assert.equal(source.kind, 'png')
+    assert.equal(source.width, 400)
+    assert.equal(source.height, 300)
+  end)
 
-        vim.ui.img._supported = function() error 'probe failed' end
-        assert.equal(Img.available(), false)
+  it('rejects PNG bytes without the PNG signature or header', function()
+    assert.raises(function() Img.png 'GIF89a' end, 'img.png: not a PNG')
+    assert.raises(function() Img.png '\137PNG\r\n\26\n' end, 'img.png: not a PNG')
+  end)
+
+  it('takes an RGBA source size from the caller and checks it against the bytes', function()
+    local source = Img.rgba(string.rep('\1\2\3\4', 6), 3, 2)
+    assert.equal(source.kind, 'rgba')
+    assert.equal(source.width, 3)
+    assert.equal(source.height, 2)
+
+    assert.raises(
+      function() Img.rgba(string.rep('\1\2\3\4', 5), 3, 2) end,
+      'img.rgba: 20 bytes is not 3x2 RGBA (24 bytes)'
+    )
+  end)
+
+  it('reads a PNG file source size from its header, without loading the pixels', function()
+    local path = vim.fn.tempname()
+    write_file(path, png(64, 32, 'PIXELS'))
+
+    local source = Img.file(path)
+    assert.equal(source.kind, 'file')
+    assert.equal(source.path, path)
+    assert.equal(source.width, 64)
+    assert.equal(source.height, 32)
+    assert.is_nil(source.bytes)
+    os.remove(path)
+  end)
+
+  it('rejects a missing file and a file that is not a PNG', function()
+    local path = vim.fn.tempname()
+    assert.raises(function() Img.file(path) end, 'img.file: cannot read ' .. path)
+
+    write_file(path, 'GIF89a')
+    assert.raises(function() Img.file(path) end, 'img.file: not a PNG')
+    os.remove(path)
+  end)
+end)
+
+describe('img available before Neovim 0.12', function()
+  -- These versions never report a terminal's reply, so img cannot learn that the
+  -- terminal supports graphics, and assumes it does.
+  if vim.fn.has 'nvim-0.12' == 1 then return end
+
+  it('assumes the terminal supports graphics, whatever the environment says', function()
+    local saved = { vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID }
+    local ok, err = pcall(function()
+      vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID = 'xterm-256color', nil, nil
+      assert.equal(Img.available(), true)
+    end)
+    vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID = saved[1], saved[2], saved[3]
+    if not ok then error(err) end
+  end)
+end)
+
+describe('img available', function()
+  -- Neovim reports a terminal's graphics reply through TermResponse from 0.12 on.
+  if vim.fn.has 'nvim-0.12' == 0 then return end
+
+  it('reports a terminal that answers the graphics query with OK', function()
+    Terminal.with(
+      { remote = false, reply = 'OK' },
+      function() assert.equal(Img.available(), true) end
+    )
+  end)
+
+  it('rejects a terminal that answers with an error', function()
+    Terminal.with(
+      { remote = false, reply = 'EINVAL:unsupported' },
+      function() assert.equal(Img.available(), false) end
+    )
+  end)
+
+  it('rejects a terminal that never answers', function()
+    Terminal.with({ remote = false }, function() assert.equal(Img.available(), false) end)
+  end)
+end)
+
+describe('img cell size', function()
+  it("divides the terminal window's pixels by its cells", function()
+    local window = { rows = 40, cols = 120, width = 1920, height = 1280 }
+    Terminal.with(
+      { remote = false, window = window },
+      function() assert.deep_equal({ Img.cell_size() }, { 16, 32 }) end
+    )
+  end)
+
+  it('falls back to 8x16 when the terminal does not report its pixels', function()
+    local window = { rows = 40, cols = 120, width = 0, height = 0 }
+    Terminal.with(
+      { remote = false, window = window },
+      function() assert.deep_equal({ Img.cell_size() }, { 8, 16 }) end
+    )
+  end)
+
+  -- A GUI that embeds Neovim, or output redirected to a pipe, leaves no
+  -- terminal to ask; neither does Windows, which has no such call.
+  it("falls back to 8x16 when Neovim's output is not a terminal", function()
+    Terminal.with(
+      { remote = false },
+      function() assert.deep_equal({ Img.cell_size() }, { 8, 16 }) end
+    )
+  end)
+
+  -- A font-size change resizes the cells without restarting Neovim, so a
+  -- size remembered from an earlier call would draw blurry images afterward.
+  it('reports a font-size change on the next call', function()
+    local window = { rows = 40, cols = 120, width = 1920, height = 1280 }
+    Terminal.with({ remote = false, window = window }, function()
+      assert.deep_equal({ Img.cell_size() }, { 16, 32 })
+      window.rows, window.cols = 32, 96
+      assert.deep_equal({ Img.cell_size() }, { 20, 40 })
+    end)
+  end)
+end)
+
+describe('img in tmux', function()
+  it(
+    'turns on passthrough for its pane, wraps every message, and offsets puts by the pane',
+    function()
+      with_buf({}, function()
+        local tmux = Terminal.tmux_pane '%11'
+        Terminal.with({ remote = false, tmux = tmux }, function(term)
+          local bytes = png(40, 20, 'PIXELS')
+          local image = Img.buffer { bufnr = 0 }
+          image:update { src = Img.png(bytes), row = 0, col = 0, width = 4, height = 2 }
+
+          assert.equal(tmux.option, 'on')
+          local shown = term:visible()
+          assert.equal(#shown, 1)
+          assert.equal(shown[1].data, bytes)
+          assert.deep_equal({ shown[1].row, shown[1].col }, { 1 + tmux.top, 1 + tmux.left })
+          image:delete()
+        end)
       end)
-      vim.ui.img = saved
-      if not ok then error(err) end
+    end
+  )
+
+  --- Show one image inside `tmux`, then run img's exit handler.
+  --- @param tmux spec.Tmux
+  --- @param before_exit? fun()
+  local function show_then_exit(tmux, before_exit)
+    with_buf({}, function()
+      Terminal.with({ remote = false, tmux = tmux }, function()
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        image:delete()
+        if before_exit then before_exit() end
+        vim.api.nvim_exec_autocmds('VimLeavePre', { group = 'img.tmux' })
+      end)
+    end)
+  end
+
+  it('unsets the pane option on exit when the pane had none of its own', function()
+    local tmux = Terminal.tmux_pane '%12'
+    show_then_exit(tmux)
+    assert.is_nil(tmux.option)
+  end)
+
+  it("restores the pane's own value on exit", function()
+    local tmux = Terminal.tmux_pane '%13'
+    tmux.option = 'off'
+    show_then_exit(tmux)
+    assert.equal(tmux.option, 'off')
+  end)
+
+  it('leaves passthrough alone when the pane already allows it', function()
+    local tmux = Terminal.tmux_pane '%14'
+    tmux.inherited = 'all'
+    show_then_exit(tmux)
+    assert.is_nil(tmux.option)
+    for _, call in ipairs(tmux.calls) do
+      assert.not_equal(call[1], 'set', 'no tmux option was changed')
+    end
+  end)
+
+  it('keeps a value someone else set while Neovim ran', function()
+    local tmux = Terminal.tmux_pane '%15'
+    show_then_exit(tmux, function() tmux.option = 'all' end)
+    assert.equal(tmux.option, 'all')
+  end)
+
+  it('assumes the terminal supports graphics, since tmux keeps its reply', function()
+    -- The terminal would answer, but tmux keeps the reply, so a query would
+    -- always look like a terminal without the protocol.
+    Terminal.with({ remote = false, reply = 'OK', tmux = Terminal.tmux_pane '%20' }, function()
+      local before = vim.uv.hrtime()
+      assert.equal(Img.available(), true)
+      assert.equal((vim.uv.hrtime() - before) / 1e6 < 500, true, 'no query to wait for')
     end)
   end)
 
-  describe('update', function()
-    it('places the image at the projected screen cell', function()
+  it('counts a status line at the top in the pane offset', function()
+    with_buf({}, function()
+      local tmux = Terminal.tmux_pane '%16'
+      tmux.status_position = 'top'
+      Terminal.with({ remote = false, tmux = tmux }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        assert.equal(term:visible()[1].row, 1 + tmux.top + 1)
+        image:delete()
+      end)
+    end)
+  end)
+end)
+
+describe('img under floats', function()
+  --- Whether two screen rectangles share a cell.
+  --- @param a { row: integer, col: integer, rows: integer, cols: integer }
+  --- @param b { row: integer, col: integer, rows: integer, cols: integer }
+  --- @return boolean
+  local function overlap(a, b)
+    return a.row < b.row + b.rows
+      and b.row < a.row + a.rows
+      and a.col < b.col + b.cols
+      and b.col < a.col + a.cols
+  end
+
+  it(
+    'leaves out the cells a float covers, each piece showing its own part of the source',
+    function()
       with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          local bytes, err = image:update {
-            src = PNG,
+        Terminal.with({ remote = false }, function(term)
+          local win = vim.api.nvim_get_current_win()
+          local origin = vim.fn.screenpos(win, 1, 1)
+          local image = Img.window { win = win }
+          -- 10x4 cells over a 100x40 source: 10 pixels per cell each way.
+          image:update {
+            src = Img.png(png(100, 40)),
             row = 0,
             col = 0,
-            width = 4,
-            height = 2,
+            width = 10,
+            height = 4,
+            under_floats = true,
           }
 
-          assert.deep_equal(bytes, PNG)
-          assert.is_nil(err)
-          assert.deep_equal(#calls, 1)
-          assert.deep_equal(calls[1].kind, 'set')
-          assert.deep_equal(calls[1].data, PNG)
-          assert.deep_equal(calls[1].opts, { row = 1, col = 1, width = 4, height = 2, zindex = 0 })
+          -- A 4x2 float over the box's top-right corner.
+          local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+            relative = 'win',
+            win = win,
+            row = 0,
+            col = 6,
+            width = 4,
+            height = 2,
+          })
+          image:update {}
+          local covered = { row = origin.row, col = origin.col + 6, rows = 2, cols = 4 }
 
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('does not paint until both a source and a box are present', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-
-          image:update { src = PNG }
-          assert.deep_equal(#calls, 0)
-
-          image:update { row = 0, col = 0, width = 4, height = 2 }
-          assert.deep_equal(#calls, 1)
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('updates the existing placement in place when the image moves', function()
-      with_buf({ 'one', 'two', 'three' }, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-          assert.deep_equal(calls[1].kind, 'set')
-          assert.deep_equal(calls[1].opts.row, 1)
-
-          image:update { row = 1 }
-
-          assert.deep_equal(#calls, 2)
-          assert.deep_equal(calls[2].kind, 'update')
-          assert.deep_equal(calls[2].id, 1)
-          assert.deep_equal(calls[2].opts.row, 2)
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('replaces the image in place when data changes, placing before deleting', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG .. 'FRAME-0', row = 0, col = 0, width = 4, height = 2 }
-
-          image:update { src = PNG .. 'FRAME-1' }
-
-          -- The replacement is placed before the old placement is deleted:
-          -- deleting first would let the terminal paint one frame without the
-          -- image, which reads as a flicker during animation.
-          assert.deep_equal(#calls, 3)
-          assert.deep_equal(calls[2].kind, 'set')
-          assert.deep_equal(calls[2].data, PNG .. 'FRAME-1')
-          assert.deep_equal(calls[3].kind, 'del')
-          assert.deep_equal(calls[3].id, 1)
-          assert.deep_equal(calls[2].opts, calls[1].opts)
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('keeps exactly one placement alive across sustained frame updates', function()
-      with_buf({}, function()
-        local stub, calls, live = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG .. 'FRAME-0', row = 0, col = 0, width = 4, height = 2 }
-
-          for i = 1, 20 do
-            image:update { src = PNG .. ('FRAME-%d'):format(i) }
-            local count = 0
-            for _ in pairs(live) do
-              count = count + 1
-            end
-            assert.deep_equal(count, 1, 'exactly one placement alive after frame ' .. i)
+          local cells = 0
+          for _, piece in ipairs(term:visible()) do
+            assert.equal(overlap(piece, covered), false, 'a piece paints over the float')
+            cells = cells + piece.rows * piece.cols
+            -- Each piece crops the source where it sits in the box.
+            assert.deep_equal({ piece.x, piece.y, piece.w, piece.h }, {
+              (piece.col - origin.col) * 10,
+              (piece.row - origin.row) * 10,
+              piece.cols * 10,
+              piece.rows * 10,
+            })
           end
+          assert.equal(cells, 10 * 4 - 4 * 2, 'every uncovered cell is shown once')
+          assert.equal(term.uploads, 1, 'the pieces share one upload')
 
-          assert.deep_equal(#calls_of(calls, 'set'), 21)
-          assert.deep_equal(#calls_of(calls, 'del'), 20)
-
+          vim.api.nvim_win_close(float, true)
           image:delete()
         end)
       end)
-    end)
+    end
+  )
 
-    it('does not re-transmit bytes that did not change', function()
-      with_buf({ 'one', 'two' }, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG .. 'SAME', row = 0, col = 0, width = 4, height = 2 }
+  --- Open a float on window `win`, given `row`, `col`, and its size.
+  --- @param win integer
+  --- @param config vim.api.keyset.win_config
+  --- @return integer
+  local function open_float(win, config)
+    return vim.api.nvim_open_win(
+      vim.api.nvim_create_buf(false, true),
+      false,
+      vim.tbl_extend('keep', config, { relative = 'win', win = win })
+    )
+  end
 
-          image:update { row = 1 }
+  --- The number of cells the shown pieces cover.
+  --- @param term spec.Terminal
+  --- @return integer
+  local function shown_cells(term)
+    local cells = 0
+    for _, piece in ipairs(term:visible()) do
+      cells = cells + piece.rows * piece.cols
+    end
+    return cells
+  end
 
-          local kinds = vim.tbl_map(function(call) return call.kind end, calls)
-          assert.deep_equal(kinds, { 'set', 'update' })
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('forwards zindex, including when it changes after mount', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 4, height = 2, zindex = 5 }
-          assert.deep_equal(calls[1].opts.zindex, 5)
-
-          image:update { zindex = 9 }
-          assert.deep_equal(calls[#calls].opts.zindex, 9)
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('places one image per window showing the buffer', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-          assert.deep_equal(#calls_of(calls, 'set'), 1)
-
-          local win2 = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
-          image:update {}
-
-          assert.deep_equal(#calls_of(calls, 'set'), 2)
-          assert.deep_equal(#calls_of(calls, 'update'), 1)
-
-          vim.api.nvim_win_close(win2, true)
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('deletes the placement for a window that stops showing the buffer', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-
-          local win2 = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
-          image:update {}
-          vim.api.nvim_win_close(win2, true)
-          image:update {}
-
-          assert.deep_equal(#calls_of(calls, 'del'), 1)
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('reads image bytes from a file path', function()
-      local path = vim.fn.tempname()
-      local f = assert(io.open(path, 'wb'))
-      f:write 'FILEBYTES'
-      f:close()
-
-      local ok, err = pcall(function()
-        with_buf({}, function()
-          local stub, calls = recording_stub()
-          with_img_stub(stub, function()
-            local image = Img.new { bufnr = 0 }
-            local bytes, read_err = image:update {
-              src = path,
-              row = 0,
-              col = 0,
-              width = 4,
-              height = 2,
-            }
-
-            assert.deep_equal(bytes, 'FILEBYTES')
-            assert.is_nil(read_err)
-            assert.deep_equal(calls[1].data, 'FILEBYTES')
-
-            image:delete()
-          end)
-        end)
-      end)
-      os.remove(path)
-      if not ok then error(err) end
-    end)
-
-    it('removes the placement and reports an error when reading fails', function()
-      local path = vim.fn.tempname()
-      local f = assert(io.open(path, 'wb'))
-      f:write 'FILEBYTES'
-      f:close()
-
-      local saved_readblob = vim.fn.readblob
-      local ok, err = pcall(function()
-        vim.fn.readblob = function() error 'boom' end
-        with_buf({}, function()
-          local stub, calls = recording_stub()
-          with_img_stub(stub, function()
-            local image = Img.new { bufnr = 0 }
-            image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-            assert.deep_equal(#calls, 1)
-
-            local bytes, read_err = image:update { src = path }
-
-            assert.is_nil(bytes)
-            assert.ok(read_err)
-            assert.deep_equal(calls[#calls].kind, 'del')
-
-            image:delete()
-          end)
-        end)
-      end)
-      vim.fn.readblob = saved_readblob
-      os.remove(path)
-      if not ok then error(err) end
-    end)
-
-    it('stops painting after delete', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        with_img_stub(stub, function()
-          local image = Img.new { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 4, height = 2 }
-          image:delete()
-
-          local count = #calls
-          image:update { src = PNG .. 'OTHER', row = 1 }
-
-          assert.deep_equal(calls[count].kind, 'del')
-          assert.deep_equal(#calls, count)
-        end)
-      end)
-    end)
-
-    it('removes its autocmds on delete', function()
-      with_buf({}, function()
-        local created = {} --- @type integer[]
-        local real_create = vim.api.nvim_create_autocmd
-        vim.api.nvim_create_autocmd = function(event, opts)
-          local id = real_create(event, opts)
-          table.insert(created, id)
-          return id
-        end
-
-        local ok, err = pcall(function()
-          local image = Img.new { bufnr = 0 }
-          image:delete()
-        end)
-        vim.api.nvim_create_autocmd = real_create
-        if not ok then error(err) end
-
-        for _, id in ipairs(created) do
-          local live = false
-          for _, event in ipairs { 'WinScrolled', 'BufDelete' } do
-            for _, autocmd in ipairs(vim.api.nvim_get_autocmds { event = event }) do
-              if autocmd.id == id then live = true end
-            end
-          end
-          assert.equal(live, false, 'autocmd ' .. id .. ' leaked past delete')
-        end
-      end)
-    end)
-  end)
-
-  describe('placements', function()
-    it('anchors a window image to the window text area', function()
-      with_buf({ 'one', 'two', 'three' }, function()
+  it("leaves out a float's border and winbar along with its text", function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
         local win = vim.api.nvim_get_current_win()
         local origin = vim.fn.screenpos(win, 1, 1)
-        local stub, calls = recording_stub()
+        -- One text row plus a winbar inside a border: 5x4 cells from (0, 5).
+        local float =
+          open_float(win, { row = 0, col = 5, width = 3, height = 2, border = 'single' })
+        vim.wo[float].winbar = 'bar'
+        local image = Img.window { win = win }
+        image:update {
+          src = Img.png(png(100, 40)),
+          row = 0,
+          col = 0,
+          width = 10,
+          height = 4,
+          under_floats = true,
+        }
 
-        with_img_stub(stub, function()
-          local image = Img.window { win = win }
-          image:update { src = PNG, row = 1, col = 2, width = 4, height = 2 }
-
-          assert.deep_equal(calls[1].kind, 'set')
-          assert.deep_equal(calls[1].opts.row, origin.row + 1)
-          assert.deep_equal(calls[1].opts.col, origin.col + 2)
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('keeps a window image fixed when the window scrolls', function()
-      with_buf({ 'one', 'two', 'three', 'four', 'five' }, function()
-        local win = vim.api.nvim_get_current_win()
-        local stub, calls = recording_stub()
-
-        with_img_stub(stub, function()
-          local image = Img.window { win = win }
-          image:update { src = PNG, row = 0, col = 0, width = 2, height = 1 }
-          local placed = calls[1].opts
-
-          vim.api.nvim_win_set_cursor(win, { 5, 0 })
-          vim.cmd 'normal! zt'
-          image:update {}
-
-          local last = calls[#calls]
-          assert.deep_equal(last.kind, 'update')
-          assert.deep_equal(last.opts.row, placed.row)
-          assert.deep_equal(last.opts.col, placed.col)
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('rejects a window image that does not fit when clip is fit', function()
-      with_buf({ 'one' }, function()
-        local win = vim.api.nvim_get_current_win()
-        local stub, calls = recording_stub()
-
-        with_img_stub(stub, function()
-          local image = Img.window { win = win }
-          image:update { src = PNG, row = 100, col = 0, width = 2, height = 1, clip = 'fit' }
-          assert.deep_equal(#calls, 0)
-
-          image:update { row = 0 }
-          assert.deep_equal(calls[1].kind, 'set')
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('rejects a buffer image that spills out of its window when clip is fit', function()
-      with_buf({ 'one' }, function()
-        local stub, calls = recording_stub()
-
-        with_img_stub(stub, function()
-          local image = Img.buffer { bufnr = 0 }
-          image:update { src = PNG, row = 0, col = 0, width = 2, height = 1, clip = 'fit' }
-          assert.deep_equal(calls[1].kind, 'set')
-
-          image:update { height = 100 }
-          assert.deep_equal(calls[#calls].kind, 'del')
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('anchors an editor image to the screen grid and keeps it across tabs', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-
-        with_img_stub(stub, function()
-          local image = Img.editor {}
-          image:update { src = PNG, row = 3, col = 5, width = 4, height = 2 }
-
-          assert.deep_equal(calls[1].kind, 'set')
-          assert.deep_equal(calls[1].opts.row, 4)
-          assert.deep_equal(calls[1].opts.col, 6)
-
-          vim.cmd 'tabnew'
-          image:update {}
-          assert.deep_equal(calls[#calls].kind, 'update', 'the editor image stays on the grid')
-          vim.cmd 'tabclose'
-
-          image:delete()
-        end)
-      end)
-    end)
-
-    it('deletes a window image when its window closes', function()
-      with_buf({}, function()
-        local stub, calls = recording_stub()
-        local win = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
-
-        with_img_stub(stub, function()
-          local image = Img.window { win = win }
-          image:update { src = PNG, row = 0, col = 0, width = 2, height = 1 }
-          assert.deep_equal(calls[1].kind, 'set')
-
-          vim.api.nvim_win_close(win, true)
-          assert.deep_equal(calls[#calls].kind, 'del')
-        end)
+        local covered = { row = origin.row, col = origin.col + 5, rows = 4, cols = 5 }
+        for _, piece in ipairs(term:visible()) do
+          assert.equal(overlap(piece, covered), false, 'a piece paints over the float')
+        end
+        assert.equal(shown_cells(term), 10 * 4 - 4 * 5)
+        vim.api.nvim_win_close(float, true)
+        image:delete()
       end)
     end)
   end)
+
+  it('inside a float, leaves out only the floats stacked above that float', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local host = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+          relative = 'editor',
+          row = 2,
+          col = 2,
+          width = 20,
+          height = 6,
+          zindex = 50,
+        })
+        local origin = vim.fn.screenpos(host, 1, 1)
+        -- Both overlap the image's left half; only the higher one covers it.
+        local above = open_float(host, { row = 0, col = 0, width = 2, height = 2, zindex = 60 })
+        local below = open_float(host, { row = 2, col = 0, width = 2, height = 2, zindex = 40 })
+
+        local image = Img.window { win = host }
+        image:update {
+          src = Img.png(png(100, 40)),
+          row = 0,
+          col = 0,
+          width = 10,
+          height = 4,
+          under_floats = true,
+        }
+
+        local covered = { row = origin.row, col = origin.col, rows = 2, cols = 2 }
+        for _, piece in ipairs(term:visible()) do
+          assert.equal(overlap(piece, covered), false, 'a piece paints over the higher float')
+        end
+        assert.equal(shown_cells(term), 10 * 4 - 2 * 2, 'the lower float covers nothing')
+        for _, win in ipairs { above, below, host } do
+          vim.api.nvim_win_close(win, true)
+        end
+      end)
+    end)
+  end)
+
+  it(
+    'leaves out nothing for a hidden float, or for a buffer image a float does not reach',
+    function()
+      with_buf({ 'one', 'two', 'three', 'four', 'five', 'six' }, function()
+        Terminal.with({ remote = false }, function(term)
+          local win = vim.api.nvim_get_current_win()
+          local hidden = open_float(win, { row = 0, col = 0, width = 4, height = 2, hide = true })
+          local elsewhere = open_float(win, { row = 4, col = 0, width = 4, height = 2 })
+          local image = Img.buffer { bufnr = 0 }
+          image:update {
+            src = Img.png(png(100, 40)),
+            row = 0,
+            col = 0,
+            width = 10,
+            height = 4,
+            under_floats = true,
+          }
+
+          assert.equal(#term:visible(), 1)
+          assert.equal(shown_cells(term), 10 * 4)
+          vim.api.nvim_win_close(hidden, true)
+          vim.api.nvim_win_close(elsewhere, true)
+          image:delete()
+        end)
+      end)
+    end
+  )
+
+  it('leaves out every float from an editor image, which belongs to no window', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+          relative = 'editor',
+          row = 0,
+          col = 0,
+          width = 4,
+          height = 2,
+        })
+        local image = Img.editor {}
+        image:update {
+          src = Img.png(png(100, 40)),
+          row = 0,
+          col = 0,
+          width = 10,
+          height = 4,
+          under_floats = true,
+        }
+
+        for _, piece in ipairs(term:visible()) do
+          assert.equal(overlap(piece, { row = 1, col = 1, rows = 2, cols = 4 }), false)
+        end
+        assert.equal(shown_cells(term), 10 * 4 - 4 * 2)
+        vim.api.nvim_win_close(float, true)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('still paints over floats unless asked not to', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        local float = open_float(win, { row = 0, col = 6, width = 4, height = 2 })
+        local image = Img.window { win = win }
+        image:update { src = Img.png(png(100, 40)), row = 0, col = 0, width = 10, height = 4 }
+
+        assert.equal(#term:visible(), 1)
+        assert.equal(shown_cells(term), 10 * 4)
+        vim.api.nvim_win_close(float, true)
+        image:delete()
+      end)
+    end)
+  end)
+end)
+
+describe('img on a kitty terminal', function()
+  it('uploads the image and shows all of it at the projected screen cell', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local bytes = png(40, 20, 'PIXELS')
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(bytes), row = 0, col = 0, width = 4, height = 2 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].data, bytes)
+        assert.deep_equal(
+          { shown[1].row, shown[1].col, shown[1].cols, shown[1].rows },
+          { 1, 1, 4, 2 }
+        )
+        assert.deep_equal({ shown[1].x, shown[1].y, shown[1].w, shown[1].h }, { 0, 0, 40, 20 })
+
+        image:delete()
+        assert.deep_equal(term:visible(), {})
+      end)
+    end)
+  end)
+
+  it('sends the pixels as chunked base64 when the terminal is remote', function()
+    with_buf({}, function()
+      Terminal.with({ remote = true }, function(term)
+        -- Large enough to need several chunks.
+        local bytes = png(40, 20, string.rep('PIXELS', 2000))
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(bytes), row = 0, col = 0, width = 4, height = 2 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].data, bytes)
+        assert.equal(term.images[shown[1].image].medium, 'd')
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('moves the image with a new put, without uploading it again', function()
+    with_buf({ 'one', 'two', 'three' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        image:update { row = 1 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].row, 2)
+        assert.equal(term.uploads, 1)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('shows new pixels under a new upload before deleting the old one', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update {
+          src = Img.png(png(40, 20, 'FRAME-0')),
+          row = 0,
+          col = 0,
+          width = 4,
+          height = 2,
+        }
+        local old_id = term:visible()[1].image
+
+        -- Deleting the old image first would let the terminal paint one frame
+        -- with nothing there, which reads as a flicker during animation.
+        local before = #term.writes
+        image:update { src = Img.png(png(40, 20, 'FRAME-1')) }
+        local writes = vim.list_slice(term.writes, before + 1)
+        local put_at, delete_at
+        for at, w in ipairs(writes) do
+          if w:find('a=p', 1, true) then put_at = put_at or at end
+          if w:find('d=I', 1, true) and w:find('i=' .. old_id .. '[,;\27]') then delete_at = at end
+        end
+        assert.ok(
+          put_at and delete_at and put_at < delete_at,
+          'the new put precedes the old delete'
+        )
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].data, png(40, 20, 'FRAME-1'))
+        assert.is_nil(term.images[old_id])
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('does not upload again when a new source holds the same bytes', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20, 'SAME')), row = 0, col = 0, width = 4, height = 2 }
+        image:update { src = Img.png(png(40, 20, 'SAME')) }
+
+        assert.equal(term.uploads, 1)
+        assert.equal(#term:visible(), 1)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('uploads a file source again only after the file changes', function()
+    local path = vim.fn.tempname()
+    write_file(path, png(40, 20, 'BEFORE'))
+
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.file(path), row = 0, col = 0, width = 4, height = 2 }
+        image:update { src = Img.file(path) }
+        assert.equal(term.uploads, 1)
+
+        -- A different size, so the change shows even when the clock has not ticked.
+        write_file(path, png(40, 20, 'AFTER, LONGER'))
+        image:update { src = Img.file(path) }
+        assert.equal(term.uploads, 2)
+        assert.equal(term:visible()[1].data, png(40, 20, 'AFTER, LONGER'))
+        image:delete()
+      end)
+    end)
+    os.remove(path)
+  end)
+
+  it('uploads once for every window showing the buffer, and puts once per window', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+
+        local win2 = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
+        image:update {}
+        assert.equal(term.uploads, 1)
+        assert.equal(#term:visible(), 2)
+
+        vim.api.nvim_win_close(win2, true)
+        image:update {}
+        assert.equal(#term:visible(), 1)
+        assert.equal(term.uploads, 1)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('crops the rows of a buffer image that scrolled above the window', function()
+    local lines = {}
+    for i = 1, 20 do
+      lines[i] = 'line ' .. i
+    end
+    with_buf(lines, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 40)), row = 0, col = 0, width = 4, height = 4 }
+
+        -- Two of the image's four rows are now above the window's first line.
+        vim.fn.winrestview { topline = 3, lnum = 3 }
+        image:update {}
+
+        local top = vim.fn.screenpos(win, 3, 1)
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.deep_equal(
+          { shown[1].row, shown[1].col, shown[1].cols, shown[1].rows },
+          { top.row, top.col, 4, 2 }
+        )
+        assert.deep_equal({ shown[1].x, shown[1].y, shown[1].w, shown[1].h }, { 0, 20, 40, 20 })
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('crops a buffer image at the bottom of its window instead of painting past it', function()
+    with_buf({ '1', '2', '3', '4', '5', '6', '7', '8' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_height(win, 5)
+        local image = Img.buffer { bufnr = 0 }
+        -- Line 4 is the window's fourth row, so two of the four rows fit.
+        image:update { src = Img.png(png(40, 40)), row = 3, col = 0, width = 4, height = 4 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.deep_equal(
+          { shown[1].row, shown[1].rows, shown[1].y, shown[1].h },
+          { vim.fn.screenpos(win, 4, 1).row, 2, 0, 20 }
+        )
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('crops the columns of a buffer image scrolled off the left edge', function()
+    with_buf({ string.rep('x', 200) }, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        vim.wo[win].wrap = false
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 40)), row = 0, col = 0, width = 4, height = 4 }
+
+        vim.fn.winrestview { leftcol = 2, col = 10 }
+        image:update {}
+
+        local origin = vim.fn.screenpos(win, 1, 3)
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.deep_equal(
+          { shown[1].col, shown[1].cols, shown[1].x, shown[1].w },
+          { origin.col, 2, 20, 20 }
+        )
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('does not paint until both a source and a box are present', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)) }
+        assert.equal(#term.writes, 0)
+
+        image:update { row = 0, col = 0, width = 4, height = 2 }
+        assert.equal(#term:visible(), 1)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('keeps exactly one image alive across sustained frame updates', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update {
+          src = Img.png(png(40, 20, 'FRAME-0')),
+          row = 0,
+          col = 0,
+          width = 4,
+          height = 2,
+        }
+        for i = 1, 20 do
+          image:update { src = Img.png(png(40, 20, 'FRAME-' .. i)) }
+          assert.equal(vim.tbl_count(term.images), 1, 'one image alive after frame ' .. i)
+        end
+        assert.equal(term:visible()[1].data, png(40, 20, 'FRAME-20'))
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('stacks by zindex, including when it changes after mount', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update {
+          src = Img.png(png(40, 20)),
+          row = 0,
+          col = 0,
+          width = 4,
+          height = 2,
+          zindex = 5,
+        }
+        assert.equal(term:visible()[1].z, 5)
+
+        image:update { zindex = 9 }
+        assert.equal(term:visible()[1].z, 9)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('stops painting after delete', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        image:delete()
+
+        local count = #term.writes
+        image:update { src = Img.png(png(40, 20, 'OTHER')), row = 1 }
+        assert.equal(#term.writes, count)
+        assert.deep_equal(term.images, {})
+      end)
+    end)
+  end)
+
+  it('removes its autocmds on delete', function()
+    with_buf({}, function()
+      local created = {} --- @type integer[]
+      local real_create = vim.api.nvim_create_autocmd
+      vim.api.nvim_create_autocmd = function(event, opts)
+        local id = real_create(event, opts)
+        table.insert(created, id)
+        return id
+      end
+      local ok, err = pcall(function() Img.buffer({ bufnr = 0 }):delete() end)
+      vim.api.nvim_create_autocmd = real_create
+      if not ok then error(err) end
+
+      for _, id in ipairs(created) do
+        for _, event in ipairs { 'WinScrolled', 'BufDelete' } do
+          for _, autocmd in ipairs(vim.api.nvim_get_autocmds { event = event }) do
+            assert.not_equal(autocmd.id, id, 'autocmd ' .. id .. ' leaked past delete')
+          end
+        end
+      end
+    end)
+  end)
+
+  it('anchors a window image to the window text area', function()
+    with_buf({ 'one', 'two', 'three' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        local origin = vim.fn.screenpos(win, 1, 1)
+        local image = Img.window { win = win }
+        image:update { src = Img.png(png(40, 20)), row = 1, col = 2, width = 4, height = 2 }
+
+        local shown = term:visible()
+        assert.deep_equal({ shown[1].row, shown[1].col }, { origin.row + 1, origin.col + 2 })
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('keeps a window image fixed when the window scrolls', function()
+    with_buf({ 'one', 'two', 'three', 'four', 'five' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        local image = Img.window { win = win }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 2, height = 1 }
+        local placed = term:visible()[1]
+
+        vim.api.nvim_win_set_cursor(win, { 5, 0 })
+        vim.cmd 'normal! zt'
+        image:update {}
+
+        local moved = term:visible()[1]
+        assert.deep_equal({ moved.row, moved.col }, { placed.row, placed.col })
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('crops a window image at the edge of the window text area', function()
+    with_buf({ 'one' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_get_current_win()
+        local height = vim.api.nvim_win_get_height(win)
+        local image = Img.window { win = win }
+        -- The last text row plus three rows below the window.
+        image:update { src = Img.png(png(40, 40)), row = height - 1, col = 0, width = 4, height = 4 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.deep_equal({ shown[1].rows, shown[1].y, shown[1].h }, { 1, 0, 10 })
+
+        image:update { row = height }
+        assert.deep_equal(term:visible(), {})
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('anchors an editor image to the screen grid and keeps it across tabs', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.editor {}
+        image:update { src = Img.png(png(40, 20)), row = 3, col = 5, width = 4, height = 2 }
+        assert.deep_equal({ term:visible()[1].row, term:visible()[1].col }, { 4, 6 })
+
+        vim.cmd 'tabnew'
+        image:update {}
+        assert.equal(#term:visible(), 1, 'the editor image stays on the grid')
+        vim.cmd 'tabclose'
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('deletes a window image when its window closes', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local win = vim.api.nvim_open_win(0, false, { split = 'right', win = 0 })
+        local image = Img.window { win = win }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 2, height = 1 }
+        assert.equal(#term:visible(), 1)
+
+        vim.api.nvim_win_close(win, true)
+        assert.deep_equal(term.images, {})
+      end)
+    end)
+  end)
+
+  it('uploads an RGBA source as raw pixels with its size', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local bytes = string.rep('\10\20\30\255', 6)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.rgba(bytes, 3, 2), row = 0, col = 0, width = 3, height = 1 }
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].data, bytes)
+        local uploaded = term.images[shown[1].image]
+        assert.deep_equal({ uploaded.format, uploaded.width, uploaded.height }, { 32, 3, 2 })
+        image:delete()
+      end)
+    end)
+  end)
+
+  for _, case in ipairs {
+    { remote = false, medium = 'f', says = 'lets a local terminal read a file source itself' },
+    { remote = true, medium = 'd', says = 'sends a file source as base64 to a remote terminal' },
+  } do
+    it(case.says, function()
+      local path = vim.fn.tempname()
+      local bytes = png(40, 20, 'FROM-DISK')
+      write_file(path, bytes)
+
+      with_buf({}, function()
+        Terminal.with({ remote = case.remote }, function(term)
+          local image = Img.buffer { bufnr = 0 }
+          image:update { src = Img.file(path), row = 0, col = 0, width = 4, height = 2 }
+
+          local shown = term:visible()
+          assert.equal(#shown, 1)
+          assert.equal(shown[1].data, bytes)
+          assert.equal(term.images[shown[1].image].medium, case.medium)
+          image:delete()
+        end)
+      end)
+      -- The terminal reads a `t=f` file but never deletes it.
+      assert.equal(vim.uv.fs_stat(path) ~= nil, true)
+      os.remove(path)
+    end)
+  end
 end)

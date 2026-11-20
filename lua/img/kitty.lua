@@ -1,0 +1,274 @@
+--- The kitty graphics protocol: the messages img sends and the one path they take
+--- to the terminal.
+---
+--- The terminal keeps an uploaded image under an id until it is deleted, and a
+--- put shows a source rectangle of it in a box of cells. Uploading once and
+--- putting on every redraw keeps scrolling under a hundred bytes per window.
+
+local M = {}
+
+--------------------------------------------------------------------------------
+-- tmux
+--------------------------------------------------------------------------------
+
+--- Run a tmux command and return its trimmed output, or nil when it fails.
+--- @param args string[]
+--- @return string?
+local function tmux(args)
+  local result = vim.system(vim.list_extend({ 'tmux' }, args), { text = true }):wait()
+  if result.code ~= 0 then return nil end
+  return vim.trim(result.stdout or '')
+end
+
+--- The tmux pane Neovim runs in, set up to pass kitty graphics through.
+--- @class img.TmuxPane
+--- @field id string The pane id, as in `$TMUX_PANE`.
+--- @field row integer Screen rows above the pane in the outer terminal.
+--- @field col integer Screen columns left of the pane in the outer terminal.
+
+local pane --- @type img.TmuxPane?
+
+--- Where the pane sits in the outer terminal. A status line at the top is above
+--- `#{pane_top}`, which only counts rows inside the window.
+--- @param id string
+--- @return integer row
+--- @return integer col
+local function pane_offset(id)
+  local out =
+    tmux { 'display', '-p', '-t', id, '#{pane_top} #{pane_left} #{status} #{status-position}' }
+  local top, left, status, position = (out or ''):match '^(%d+) (%d+) (%S+) (%S+)$'
+  if not top then return 0, 0 end
+  local row = tonumber(top) --[[@as integer]]
+  local col = tonumber(left) --[[@as integer]]
+  if position ~= 'top' or status == 'off' then return row, col end
+  -- `#{status}` is `on` for one line, or the number of lines.
+  local status_rows = (tonumber(status) or 1) --[[@as integer]]
+  return row + status_rows, col
+end
+
+--- tmux drops the protocol's messages unless the pane allows passthrough. Turn it
+--- on for this pane only, and on exit put back what the pane had: no value of its
+--- own means unset it, so the user's global setting applies again. A value
+--- someone else set in the meantime is theirs, so it stays.
+--- @param id string
+--- @param group integer
+local function allow_passthrough(id, group)
+  local effective = tmux { 'show', '-Apv', '-t', id, 'allow-passthrough' }
+  if effective == 'on' or effective == 'all' then return end
+  local own = tmux { 'show', '-pv', '-t', id, 'allow-passthrough' } or ''
+  tmux { 'set', '-p', '-t', id, 'allow-passthrough', 'on' }
+
+  vim.api.nvim_create_autocmd('VimLeavePre', {
+    group = group,
+    once = true,
+    callback = function()
+      if tmux { 'show', '-pv', '-t', id, 'allow-passthrough' } ~= 'on' then return end
+      if own == '' then
+        tmux { 'set', '-pu', '-t', id, 'allow-passthrough' }
+      else
+        tmux { 'set', '-p', '-t', id, 'allow-passthrough', own }
+      end
+    end,
+  })
+end
+
+--- The pane Neovim runs in, set up on first use, or nil outside tmux.
+--- @return img.TmuxPane?
+local function tmux_pane()
+  local id = vim.env.TMUX_PANE
+  if not vim.env.TMUX or not id then return nil end
+  if pane and pane.id == id then return pane end
+
+  -- Setting up a pane replaces any earlier pane's exit and resize handlers. A
+  -- session's pane never changes, but specs give each run its own, and an
+  -- earlier pane's exit handler would otherwise run against the current one.
+  local group = vim.api.nvim_create_augroup('img.tmux', { clear = true })
+  allow_passthrough(id, group)
+  local row, col = pane_offset(id)
+  pane = { id = id, row = row, col = col }
+  -- Resizing a split or zooming moves the pane, and Neovim sees both as a resize.
+  vim.api.nvim_create_autocmd('VimResized', {
+    group = group,
+    callback = function()
+      if pane then
+        pane.row, pane.col = pane_offset(pane.id)
+      end
+    end,
+  })
+  return pane
+end
+
+--------------------------------------------------------------------------------
+-- Writing to the terminal
+--------------------------------------------------------------------------------
+
+local tty --- @type uv.uv_tty_t?
+
+--- Send bytes to the terminal.
+---
+--- From 0.12 on, they go through Neovim's own UI output, which keeps them in
+--- order with the redraws they belong to. Older versions have no such path, but
+--- when Neovim runs in a terminal, the server's stdout is that terminal. Inside
+--- tmux, each write is wrapped so tmux forwards it untouched.
+--- @param s string
+local function write(s)
+  if tmux_pane() then s = '\027Ptmux;' .. s:gsub('\027', '\027\027') .. '\027\\' end
+  if vim.api.nvim_ui_send then return vim.api.nvim_ui_send(s) end
+  tty = tty or assert(vim.uv.new_tty(1, false))
+  tty:write(s)
+end
+
+--------------------------------------------------------------------------------
+-- Messages
+--------------------------------------------------------------------------------
+
+--- @param control table<string, string|integer>
+--- @param payload? string
+--- @return string
+local function apc(control, payload)
+  local keys = {}
+  for key, value in pairs(control) do
+    table.insert(keys, key .. '=' .. value)
+  end
+  return '\027_G' .. table.concat(keys, ',') .. (payload and ';' .. payload or '') .. '\027\\'
+end
+
+local next_id = 0
+
+--- A fresh image id.
+--- @return integer
+function M.new_id()
+  next_id = next_id + 1
+  return next_id
+end
+
+--- The terminal limits one message's payload to 4096 bytes of base64.
+local CHUNK = 4096
+
+--- @param control table<string, string|integer>
+--- @param bytes string
+local function send_base64(control, bytes)
+  local data = vim.base64.encode(bytes)
+  for at = 1, #data, CHUNK do
+    -- Only the first chunk carries the keys; each chunk says whether more follow.
+    local keys = at == 1 and control or {}
+    keys.m = at + CHUNK <= #data and 1 or 0
+    write(apc(keys, data:sub(at, at + CHUNK - 1)))
+  end
+end
+
+--- @param bytes string
+--- @return string path A temp file holding `bytes`, which the terminal deletes once read.
+local function temp_file(bytes)
+  -- The terminal only deletes a file whose name carries this marker; Neovim's
+  -- own temp directory, removed on exit, catches any file it never reads.
+  local path = vim.fn.tempname() .. '-tty-graphics-protocol'
+  local f = assert(io.open(path, 'wb'))
+  f:write(bytes)
+  f:close()
+  return path
+end
+
+--- Upload a source under `id` without showing it.
+---
+--- Over SSH the terminal cannot read our files, so the pixels must go through
+--- Neovim's output as base64. Locally they go through a file instead, which keeps
+--- a large frame from delaying the redraws queued behind it.
+--- @param id integer
+--- @param source img.Source
+function M.transmit(id, source)
+  local control = { a = 't', f = 100, i = id, q = 2 }
+  if source.kind == 'rgba' then
+    control.f, control.s, control.v = 32, source.width, source.height
+  end
+
+  local remote = vim.env.SSH_CONNECTION ~= nil or vim.env.SSH_TTY ~= nil
+  if source.kind == 'file' then
+    if remote then
+      control.t = 'd'
+      send_base64(control, vim.fn.readblob(source.path))
+      return
+    end
+    control.t = 'f'
+    write(apc(control, vim.base64.encode(source.path)))
+    return
+  end
+
+  if remote then
+    control.t = 'd'
+    send_base64(control, source.bytes)
+    return
+  end
+  control.t = 't'
+  write(apc(control, vim.base64.encode(temp_file(source.bytes))))
+end
+
+--- Show part of an image in a box of cells.
+--- @param id integer
+--- @param placement integer
+--- @param slot img.Slot
+--- @param zindex integer
+function M.put(id, placement, slot, zindex)
+  local control = {
+    a = 'p',
+    i = id,
+    p = placement,
+    c = slot.width,
+    r = slot.height,
+    x = slot.x,
+    y = slot.y,
+    w = slot.w,
+    h = slot.h,
+    z = zindex,
+    C = 1,
+    q = 2,
+  }
+  -- A put lands at the cursor, so park the cursor there and restore it after;
+  -- `C=1` keeps the terminal from moving it past the image in between. Inside
+  -- tmux the cursor move reaches the outer terminal, so it counts from there.
+  local p = tmux_pane()
+  local row, col = slot.row + (p and p.row or 0), slot.col + (p and p.col or 0)
+  write(('\0277\027[%d;%dH%s\0278'):format(row, col, apc(control)))
+end
+
+--- Remove one placement and keep the image for later puts.
+--- @param id integer
+--- @param placement integer
+function M.delete_placement(id, placement)
+  write(apc { a = 'd', d = 'i', i = id, p = placement, q = 2 })
+end
+
+--- Remove an image, its placements, and the terminal's copy of its pixels.
+--- @param id integer
+function M.delete(id) write(apc { a = 'd', d = 'I', i = id, q = 2 }) end
+
+--- Whether the terminal answers the graphics query with OK. Blocks until the
+--- reply arrives or a second passes, since a terminal without the protocol
+--- never replies.
+---
+--- Inside tmux, and before Neovim 0.12, the reply never reaches us: tmux keeps
+--- replies from the terminal to itself, and older versions do not report them.
+--- With no way to learn the answer, assume the terminal has the protocol.
+--- @return boolean
+function M.supported()
+  if vim.env.TMUX or vim.fn.has 'nvim-0.12' == 0 then return true end
+
+  local query_id = M.new_id()
+  local status --- @type string?
+  local autocmd = vim.api.nvim_create_autocmd('TermResponse', {
+    callback = function(ev)
+      -- Neovim strips the reply's closing ESC \, so the status runs to the end.
+      local keys, reply = ev.data.sequence:match '^\027_G([^;]*);([^\027]*)'
+      if not keys or tonumber(keys:match 'i=(%d+)') ~= query_id then return end
+      status = reply
+      return true
+    end,
+  })
+  -- The protocol's own probe: a one-pixel RGB upload that is checked, not stored.
+  write(apc({ a = 'q', i = query_id, s = 1, v = 1, f = 24, t = 'd' }, 'AAAA'))
+  vim.wait(1000, function() return status ~= nil end, 10)
+  pcall(vim.api.nvim_del_autocmd, autocmd)
+  return status == 'OK'
+end
+
+return M

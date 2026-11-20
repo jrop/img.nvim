@@ -2,11 +2,11 @@
   "dependencies": {
     "test": {
       "built_with": "0.5.2",
-      "commit": "f9a9a26c52019a86603972d252d3a5b37ed1f68b",
+      "commit": "7a65c65efc7d3cbb71f284356c08ab843359a631",
       "entry": "test",
       "kind": "tag",
-      "ref": "v0.4.2",
-      "sha256": "a4a0218cc0710422e2ece172ab2530d8a4243dcfb5645cfbaac06f46d8c420b5",
+      "ref": "v0.4.3",
+      "sha256": "1e0600e1575ea78762015bbc44201c7aa805796c60ae25e2a3c49c6172924384",
       "source": "https://github.com/jrop/test.nvim"
     }
   },

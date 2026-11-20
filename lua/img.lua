@@ -1,4 +1,4 @@
---- Translate a placement anchor into vim.ui.img placements.
+--- Translate a placement anchor into kitty graphics placements.
 ---
 --- The library supports three anchors: a buffer cell painted in every window
 --- showing that buffer, a fixed offset inside one window's text area, and an
@@ -13,7 +13,14 @@
 --- @class img
 local M = {}
 
+local Kitty = require 'img.kitty'
 local Placements = require 'img.placement'
+local Source = require 'img.source'
+local Tty = require 'img.tty'
+
+M.png = Source.png
+M.rgba = Source.rgba
+M.file = Source.file
 
 local VIEWPORT_EVENTS = {
   'WinScrolled',
@@ -29,25 +36,78 @@ local VIEWPORT_EVENTS = {
   'VimResized',
 }
 
+--- Every image not yet deleted, so a layout change can reach them all.
+--- @type table<img.Image, true>
+local live = {}
+
+--- Where each window on the current tabpage starts its text, as one comparable
+--- value: the window's position, plus the sign, number, and fold columns before
+--- its text (`textoff`).
+--- @return string
+local function text_origins()
+  local tab = vim.fn.tabpagenr()
+  local parts = {}
+  for _, info in ipairs(vim.fn.getwininfo()) do
+    if info.tabnr == tab then
+      table.insert(
+        parts,
+        ('%d:%d,%d+%d'):format(info.winid, info.winrow, info.wincol, info.textoff)
+      )
+    end
+  end
+  return table.concat(parts, ' ')
+end
+
+local function schedule_all()
+  for image in pairs(live) do
+    image:_schedule()
+  end
+end
+
+-- Scroll, resize, and window/tab changes move or hide text on screen without a
+-- buffer change for the caller's render cycle to see, so the library re-projects
+-- them itself.
+vim.api.nvim_create_autocmd(VIEWPORT_EVENTS, {
+  group = vim.api.nvim_create_augroup('img.viewport', {}),
+  callback = schedule_all,
+})
+
+local last_origins = ''
+
+-- Text can move on screen without its window resizing or scrolling, and then no
+-- autocmd fires: `:wincmd H` moves a whole window, and a sign column that opens
+-- pushes the text right, and neither fires any. The screen is redrawn, though,
+-- so compare where each window's text starts after each redraw, and re-project
+-- when any moved.
+vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout', {
+  on_end = function()
+    local origins = text_origins()
+    if origins == last_origins then return end
+    last_origins = origins
+    schedule_all()
+  end,
+})
+
 --- @class img.NewOpts
 --- @field placement? img.Placement Placement strategy; defaults to buffer.
 --- @field bufnr? integer Buffer to anchor in, or the image's lifetime owner.
 --- @field win? integer Window to anchor in; required for a window placement.
 
 --- Geometry and source fields for an update. Omitted fields keep their current
---- values. `src` is raw image bytes or a readable file path.
+--- values.
 ---
 --- `row` and `col` are 0-based positions in the placement's space: a buffer
 --- cell, an offset from a window's text area, or an offset from the editor grid.
 --- `width` and `height` are always screen cells.
 --- @class img.UpdateOpts
---- @field src? string
+--- @field src? img.Source From `img.png`, `img.rgba`, or `img.file`.
 --- @field row? integer 0-based row in the placement's space.
 --- @field col? integer 0-based column in the placement's space.
 --- @field width? integer Box width, in screen cells.
 --- @field height? integer Box height, in screen cells.
---- @field zindex? integer Stacking order passed to vim.ui.img.
---- @field clip? 'fit'|false Only paint when the whole image fits the region.
+--- @field zindex? integer Stacking order among images.
+--- @field under_floats? boolean Leave out the cells that floating windows above
+--- the image's window cover, so the image never paints over them. Off unless set.
 --- @field placement? img.Placement Replace the placement strategy.
 --- @field bufnr? integer Replace the buffer anchor or lifetime owner.
 --- @field win? integer Replace the window anchor.
@@ -61,32 +121,29 @@ local VIEWPORT_EVENTS = {
 --- @field private width? integer
 --- @field private height? integer
 --- @field private zindex integer
---- @field private clip? 'fit'|false
---- @field private source? string The last `src` argument.
---- @field private data? string Resolved image bytes.
---- @field private err? string Why the source did not resolve.
---- @field private drawn? string Bytes the current placements paint.
---- @field private placements table<string|integer, integer> Slot id -> placement id.
+--- @field private under_floats? boolean
+--- @field private source? img.Source
+--- @field private upload? { id: integer, source: img.Source } The terminal's copy of a source.
+--- @field private placements table<string, integer> Slot key -> placement id.
+--- @field private next_placement integer
 --- @field private alive boolean
 --- @field private pending boolean
---- @field private viewport_autocmd_id? integer
 --- @field private buffer_autocmd_id? integer
 --- @field private window_autocmd_id? integer
 local Image = {}
 Image.__index = Image
 
---- Whether an image backend exists and the terminal supports image display.
---- The probe blocks, so callers should do this once per mount, not per render.
+--- Whether the terminal shows kitty graphics. The probe blocks for up to a
+--- second, so callers should do this once per mount, not per render.
 --- @return boolean
-function M.available()
-  local ui = vim.ui.img
-  if not ui or type(ui.set) ~= 'function' then return false end
-  if type(ui._supported) == 'function' then
-    local ok, supported = pcall(ui._supported)
-    return ok and supported == true
-  end
-  return true
-end
+function M.available() return Kitty.supported() end
+
+--- The size of one terminal cell, in pixels. An image of `cols * w` by
+--- `rows * h` pixels fills a box of `cols` by `rows` cells exactly, so the
+--- terminal shows it without scaling.
+--- @return integer w
+--- @return integer h
+function M.cell_size() return Tty.cell_size() end
 
 --- @param bufnr? integer
 --- @return integer
@@ -130,6 +187,7 @@ function M.new(opts)
     win = win,
     zindex = 0,
     placements = {},
+    next_placement = 0,
     alive = true,
     pending = false,
   }, Image)
@@ -159,17 +217,15 @@ function M.editor(opts)
   return M.new(vim.tbl_extend('force', opts or {}, { placement = Placements.editor }))
 end
 
---- Merge the provided fields, resolve `src` if it changed, and redraw.
+--- Merge the provided fields and redraw.
 --- @param opts? img.UpdateOpts
---- @return string? bytes
---- @return string? err
 function Image:update(opts)
-  if not self.alive then return self.data, self.err end
+  if not self.alive then return end
   opts = opts or {}
 
   -- A partial update leaves an omitted source alone. Removing the image is
   -- `delete()`, not an update with an empty source.
-  if opts.src ~= nil and opts.src ~= self.source then self:_select_src(opts.src) end
+  if opts.src ~= nil then self.source = opts.src end
 
   local retarget = false
   if opts.placement ~= nil and opts.placement ~= self.placement then
@@ -208,10 +264,9 @@ function Image:update(opts)
   if opts.width ~= nil then self.width = opts.width end
   if opts.height ~= nil then self.height = opts.height end
   if opts.zindex ~= nil then self.zindex = opts.zindex end
-  if opts.clip ~= nil then self.clip = opts.clip end
+  if opts.under_floats ~= nil then self.under_floats = opts.under_floats end
 
   self:_project()
-  return self.data, self.err
 end
 
 --- Remove every placement and tracking autocmd. Idempotent.
@@ -222,53 +277,14 @@ function Image:delete()
   self:_detach()
 end
 
---- Whether a source string is raw image bytes rather than a path. A real PNG
---- always begins with the PNG signature, which cannot begin a filesystem path;
---- NUL, CR, or LF bytes are likewise impossible in the paths this API accepts.
---- @param src string
---- @return boolean
-local function looks_like_bytes(src)
-  if src:sub(1, 4) == '\137PNG' then return true end
-  return src:find('\0', 1, true) ~= nil
-    or src:find('\r', 1, true) ~= nil
-    or src:find('\n', 1, true) ~= nil
-end
-
---- Resolve a source string into bytes. Raw image bytes pass through; anything
---- else is a path and must be readable.
---- @param src string
-function Image:_select_src(src)
-  local data, err
-  if looks_like_bytes(src) then
-    data = src
-  else
-    local ok, readable = pcall(vim.fn.filereadable, src)
-    if ok and readable == 1 then
-      local read_ok, blob = pcall(vim.fn.readblob, src)
-      if read_ok then
-        data = blob
-      else
-        err = 'img: could not read ' .. tostring(src)
-      end
-    else
-      err = 'img: could not read ' .. tostring(src)
-    end
-  end
-
-  self.source, self.data, self.err = src, data, err
-end
-
---- Project the current box and bytes onto every slot the placement resolves.
+--- Project the current box and source onto every slot the placement resolves.
 --- Runs after a render and from viewport events.
 function Image:_project()
   if not self.alive then return end
 
-  local ui = vim.ui.img
-  if not ui or type(ui.set) ~= 'function' then return end
-
   -- Nothing to paint, or no complete box yet: remove whatever is on screen.
   if
-    not self.data
+    not self.source
     or self.row == nil
     or self.col == nil
     or self.width == nil
@@ -278,49 +294,66 @@ function Image:_project()
     return
   end
 
-  local slots = self.placement(self)
-  local seen = {}
+  --- @type img.Box
+  local box = {
+    bufnr = self.bufnr,
+    win = self.win,
+    row = self.row,
+    col = self.col,
+    width = self.width,
+    height = self.height,
+    source = self.source,
+    under_floats = self.under_floats,
+  }
+  -- Key each slot by where it is and its place there, so a slot that stays
+  -- keeps its placement from one projection to the next.
+  local slots = {} --- @type table<string, img.Slot>
+  for where, pieces in pairs(self.placement(box)) do
+    for i, piece in ipairs(pieces) do
+      slots[where .. ':' .. i] = piece
+    end
+  end
+  local upload = self.upload
+  local current = upload and Source.same(upload.source, self.source) and upload or nil
+  if next(slots) == nil then
+    -- Keep pixels that are still current, so scrolling back needs only a put.
+    if current then
+      self:_remove_placements(current.id)
+    else
+      self:_remove_all()
+    end
+    return
+  end
+
+  -- New pixels go up under a new id, and the old image is deleted only after
+  -- every slot shows the new one. Deleting first would let the terminal paint a
+  -- frame with nothing there, which reads as a flicker on every animated frame.
+  local replaced --- @type integer?
+  if not current then
+    replaced = upload and upload.id
+    current = { id = Kitty.new_id(), source = self.source }
+    self.upload = current
+    Kitty.transmit(current.id, current.source)
+    -- The old placements belong to the replaced image and go with it below.
+    self.placements = {}
+  end
 
   for key, slot in pairs(slots) do
-    seen[key] = true
-    local existing = self.placements[key]
-
-    local opts = {
-      row = slot.row,
-      col = slot.col,
-      width = slot.width,
-      height = slot.height,
-      zindex = self.zindex,
-    }
-
-    if existing then
-      if self.data ~= self.drawn then
-        -- New pixels for an image already on screen: transmit a fresh placement
-        -- before dropping the old one. Deleting first would let the terminal
-        -- paint a frame with nothing there, which reads as a flicker on every
-        -- animated frame.
-        self.placements[key] = ui.set(self.data, opts)
-        ui.del(existing)
-      else
-        ui.set(existing, opts)
-        self.placements[key] = existing
-      end
-    else
-      self.placements[key] = ui.set(self.data, opts)
+    if not self.placements[key] then
+      self.next_placement = self.next_placement + 1
+      self.placements[key] = self.next_placement
     end
+    Kitty.put(current.id, self.placements[key], slot, self.zindex)
   end
 
   -- Slots that closed, stopped showing the buffer, or moved off-grid.
-  for key, id in pairs(self.placements) do
-    if not seen[key] then
-      ui.del(id)
+  for key, placement in pairs(self.placements) do
+    if not slots[key] then
+      Kitty.delete_placement(current.id, placement)
       self.placements[key] = nil
     end
   end
-
-  -- Every slot still on screen paints the current bytes now, so a later
-  -- projection can reuse its placement in place until the bytes change.
-  self.drawn = self.data
+  if replaced then Kitty.delete(replaced) end
 end
 
 --- @private
@@ -337,29 +370,27 @@ function Image:_schedule()
 end
 
 --- @private
---- Delete every placement the object currently owns.
-function Image:_remove_all()
-  local ui = vim.ui.img
-  if ui then
-    for key, id in pairs(self.placements) do
-      ui.del(id)
-      self.placements[key] = nil
-    end
-  else
-    self.placements = {}
+--- Remove every placement and keep the uploaded image for later puts.
+--- @param id integer The uploaded image.
+function Image:_remove_placements(id)
+  for key, placement in pairs(self.placements) do
+    Kitty.delete_placement(id, placement)
+    self.placements[key] = nil
   end
-  self.drawn = nil
 end
 
 --- @private
---- Register the viewport and lifetime autocmds.
+--- Remove every placement and the uploaded image.
+function Image:_remove_all()
+  if self.upload then Kitty.delete(self.upload.id) end
+  self.upload = nil
+  self.placements = {}
+end
+
+--- @private
+--- Track the image for viewport changes, and register its lifetime autocmds.
 function Image:_attach()
-  -- Scroll, resize, and window/tab changes move or hide text on screen without
-  -- a buffer change for the caller's render cycle to see, so the library
-  -- re-projects them itself.
-  self.viewport_autocmd_id = vim.api.nvim_create_autocmd(VIEWPORT_EVENTS, {
-    callback = function() self:_schedule() end,
-  })
+  live[self] = true
 
   -- A placement cannot outlive the buffer that owns it, and a standalone caller
   -- may never call delete(). Tear it down when the buffer goes away.
@@ -381,12 +412,9 @@ function Image:_attach()
 end
 
 --- @private
---- Remove the viewport and lifetime autocmds.
+--- Stop tracking the image, and remove its lifetime autocmds.
 function Image:_detach()
-  if self.viewport_autocmd_id then
-    pcall(vim.api.nvim_del_autocmd, self.viewport_autocmd_id)
-    self.viewport_autocmd_id = nil
-  end
+  live[self] = nil
   if self.buffer_autocmd_id then
     pcall(vim.api.nvim_del_autocmd, self.buffer_autocmd_id)
     self.buffer_autocmd_id = nil
