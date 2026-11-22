@@ -940,6 +940,45 @@ describe('img on a kitty terminal', function()
     end)
   end)
 
+  it('shows an image again after a terminal resize clears the screen', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local bytes = png(40, 20, 'PIXELS')
+        local image = Img.window { win = 0 }
+        image:update { src = Img.png(bytes), row = 0, col = 0, width = 4, height = 2 }
+
+        -- Neovim's UI clears the whole screen after a terminal resize, and
+        -- Ghostty deletes the images on screen with it.
+        term:write '\027[2J'
+        vim.api.nvim_exec_autocmds('VimResized', {})
+        vim.wait(20)
+
+        local shown = term:visible()
+        assert.equal(#shown, 1)
+        assert.equal(shown[1].data, bytes)
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('deletes the old copy after a terminal resize on a terminal that kept it', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        local image = Img.window { win = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+
+        -- Without a clear, the terminal still holds the first upload, so the
+        -- resize's upload must not leave it behind.
+        vim.api.nvim_exec_autocmds('VimResized', {})
+        vim.wait(20)
+
+        assert.equal(#term:visible(), 1)
+        assert.equal(vim.tbl_count(term.images), 1)
+        image:delete()
+      end)
+    end)
+  end)
+
   it('uploads an RGBA source as raw pixels with its size', function()
     with_buf({}, function()
       Terminal.with({ remote = false }, function(term)

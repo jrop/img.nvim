@@ -150,6 +150,16 @@ function Terminal:_delete(keys)
   self.placements[id .. ':' .. keys.p] = nil
 end
 
+--- Clear the screen the way Ghostty does: every image with a placement goes with
+--- its placements, pixels included, so a later put of its id finds nothing.
+--- Images without a placement survive.
+function Terminal:_clear()
+  for _, placement in pairs(self.placements) do
+    self.images[placement.image] = nil
+  end
+  self.placements = {}
+end
+
 --- What tmux forwards to the terminal from one write: the payloads of its
 --- passthrough sequences, with their doubled ESCs undone. tmux consumes
 --- everything else itself, and forwards nothing while passthrough is off.
@@ -222,6 +232,7 @@ end
 function Terminal:write(s)
   table.insert(self.writes, s)
   if self.tmux then s = passthrough(self.tmux, s) end
+  if s:find('\027[2J', 1, true) then self:_clear() end
   local row, col = s:match '\027%[(%d+);(%d+)H'
   local cursor = { row = row and int(row) or 1, col = col and int(col) or 1 }
   for control, payload in s:gmatch '\027_G([^;\027]*);?([^\027]*)\027\\' do

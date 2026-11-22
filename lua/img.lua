@@ -91,6 +91,20 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
   end,
 })
 
+--- How many times the terminal may have cleared its screen. An upload made
+--- before the latest clear may be gone from the terminal.
+local clears = 0
+
+-- After a terminal resize, Neovim's UI clears the whole screen, and some
+-- terminals (Ghostty) delete the images on screen with it, pixels included. A
+-- put of such an id then shows nothing, and `q=2` hides the error. So treat
+-- every upload as gone and send the pixels again. The projection the resize
+-- causes is scheduled, so it runs after this count goes up.
+vim.api.nvim_create_autocmd('VimResized', {
+  group = vim.api.nvim_create_augroup('img.resize', {}),
+  callback = function() clears = clears + 1 end,
+})
+
 local last_origins = ''
 
 -- Text can move on screen without its window resizing or scrolling, and then no
@@ -142,7 +156,7 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 --- @field private zindex integer
 --- @field private under_floats? boolean
 --- @field private source? img.Source
---- @field private upload? { id: integer, source: img.Source } The terminal's copy of a source.
+--- @field private upload? { id: integer, source: img.Source, clears: integer } The terminal's copy of a source, and the screen clears it has seen.
 --- @field private placements table<string, integer> Slot key -> placement id.
 --- @field private next_placement integer
 --- @field private alive boolean
@@ -333,7 +347,11 @@ function Image:_project()
     end
   end
   local upload = self.upload
-  local current = upload and Source.same(upload.source, self.source) and upload or nil
+  local current = upload
+      and upload.clears == clears
+      and Source.same(upload.source, self.source)
+      and upload
+    or nil
   if next(slots) == nil then
     -- Keep pixels that are still current, so scrolling back needs only a put.
     if current then
@@ -350,7 +368,7 @@ function Image:_project()
   local replaced --- @type integer?
   if not current then
     replaced = upload and upload.id
-    current = { id = Kitty.new_id(), source = self.source }
+    current = { id = Kitty.new_id(), source = self.source, clears = clears }
     self.upload = current
     Kitty.transmit(current.id, current.source)
     -- The old placements belong to the replaced image and go with it below.
