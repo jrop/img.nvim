@@ -72,6 +72,25 @@ vim.api.nvim_create_autocmd(VIEWPORT_EVENTS, {
   callback = schedule_all,
 })
 
+-- Images must go with Neovim, but on exit the window and buffer events that
+-- delete them do not fire for every window and buffer. Outside tmux, the
+-- terminal drops them anyway with the alternate screen Neovim leaves. Inside
+-- tmux, the outer terminal never sees that screen switch, so the images stay on
+-- its normal screen until a delete removes them.
+--
+-- The deletes must reach tmux while passthrough is still on, i.e., this handler
+-- must run before the one in `img.kitty` that restores `allow-passthrough`.
+-- Neovim runs `VimLeavePre` handlers in definition order, and this one is
+-- defined when `img` loads, before the first terminal write defines that one.
+vim.api.nvim_create_autocmd('VimLeavePre', {
+  group = vim.api.nvim_create_augroup('img.exit', {}),
+  callback = function()
+    for image in pairs(live) do
+      image:delete()
+    end
+  end,
+})
+
 local last_origins = ''
 
 -- Text can move on screen without its window resizing or scrolling, and then no

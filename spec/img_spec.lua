@@ -252,6 +252,22 @@ describe('img in tmux', function()
     assert.equal(tmux.option, 'all')
   end)
 
+  it('deletes its images on exit before it turns passthrough back off', function()
+    with_buf({}, function()
+      local tmux = Terminal.tmux_pane '%17'
+      Terminal.with({ remote = false, tmux = tmux }, function(term)
+        Img.buffer({ bufnr = 0 })
+          :update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        assert.equal(#term:visible(), 1)
+
+        -- Every exit handler runs, in Neovim's order, as on a real exit.
+        vim.api.nvim_exec_autocmds('VimLeavePre', {})
+        assert.is_nil(tmux.option)
+        assert.deep_equal(term.images, {})
+      end)
+    end)
+  end)
+
   it('assumes the terminal supports graphics, since tmux keeps its reply', function()
     -- The terminal would answer, but tmux keeps the reply, so a query would
     -- always look like a terminal without the protocol.
@@ -899,6 +915,26 @@ describe('img on a kitty terminal', function()
         assert.equal(#term:visible(), 1)
 
         vim.api.nvim_win_close(win, true)
+        assert.deep_equal(term.images, {})
+      end)
+    end)
+  end)
+
+  it('deletes every image on exit, and a later layout change puts none back', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false }, function(term)
+        Img.buffer({ bufnr = 0 })
+          :update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        Img.window({ win = 0 })
+          :update { src = Img.png(png(40, 20, 'OTHER')), row = 2, col = 0, width = 2, height = 1 }
+        assert.equal(#term:visible(), 2)
+
+        vim.api.nvim_exec_autocmds('VimLeavePre', {})
+        assert.deep_equal(term.images, {})
+        assert.deep_equal(term.placements, {})
+
+        vim.api.nvim_exec_autocmds('WinScrolled', {})
+        vim.wait(20)
         assert.deep_equal(term.images, {})
       end)
     end)
