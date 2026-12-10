@@ -9,19 +9,22 @@ local ffi = require 'ffi'
 
 local M = {}
 
--- C declarations share one namespace per Lua state, and a second declaration
--- of a name is silently ignored, so a plain `ioctl` declared elsewhere with
--- other types would decide how this one is called. A private name bound to
--- the same symbol cannot collide.
+-- C declarations share one namespace per Lua state, and two vendored copies
+-- of img run this file in that one state, so every declaration here must
+-- survive being made again. A named struct tag cannot survive it -- LuaJIT
+-- refuses a second definition -- while an identical typedef and function
+-- declaration are silently ignored, so the first copy's declarations stand.
+-- The private names also keep a plain `ioctl` declared elsewhere, possibly
+-- with other types, from deciding how this call is marshalled.
 ffi.cdef [[
-  struct img_winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
+  typedef struct { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; } img_winsize;
   int img_ioctl(int fd, unsigned long request, ...) __asm__("ioctl");
 ]]
 
 -- The request number differs per platform; BSD-derived systems share macOS's.
 local TIOCGWINSZ = ffi.os == 'Linux' and 0x5413 or 0x40087468
 
---- `struct img_winsize`, as the type checker should see it.
+--- `img_winsize`, as the type checker should see it.
 --- @class img.tty.Winsize
 --- @field ws_row integer
 --- @field ws_col integer
@@ -47,7 +50,7 @@ local TIOCGWINSZ = ffi.os == 'Linux' and 0x5413 or 0x40087468
 function M._window()
   -- Windows has no such call; its consoles do not show kitty graphics anyway.
   if ffi.os == 'Windows' then return nil end
-  local ws = ffi.new('struct img_winsize', 0) --[[@as img.tty.Winsize]]
+  local ws = ffi.new('img_winsize', 0) --[[@as img.tty.Winsize]]
   if ffi.C.img_ioctl(1, TIOCGWINSZ, ws) ~= 0 then return nil end
   return { rows = ws.ws_row, cols = ws.ws_col, width = ws.ws_xpixel, height = ws.ws_ypixel }
 end

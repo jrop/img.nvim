@@ -184,6 +184,27 @@ describe('img cell size', function()
       assert.deep_equal({ Img.cell_size() }, { 20, 40 })
     end)
   end)
+
+  -- A second vendored copy runs this module again in the same Lua state, so
+  -- its C declarations must not redefine the first copy's.
+  it('loads a second copy and still reports the cell size', function()
+    local saved = package.loaded['img.tty']
+    package.loaded['img.tty'] = nil
+    local ok, second = pcall(require, 'img.tty')
+    package.loaded['img.tty'] = saved
+    if not ok then error(second) end
+
+    local window = second._window()
+    assert.ok(
+      window == nil or type(window) == 'table',
+      'the second copy asks the kernel for its window'
+    )
+
+    local real_window = second._window
+    second._window = function() return { rows = 40, cols = 120, width = 1920, height = 1280 } end
+    assert.deep_equal({ second.cell_size() }, { 16, 32 })
+    second._window = real_window
+  end)
 end)
 
 describe('img in tmux', function()
