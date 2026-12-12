@@ -90,9 +90,9 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
   the pass after each redraw, cropping on a real scroll, terminal resizes, tab switches, window placements, and
   buffer-wipe cleanup.
 - **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
-  RPC harness, runner, and coverage), vendored by `nvim-bundle` from
-  `nvim-bundle.json`. The file is generated and stylua-ignored, so change the
-  pin and run `nvim-bundle install` rather than editing it. Specs import the
+  RPC harness, runner, and coverage), vendored by `nvl` from
+  `nvelope.json`. The file is generated and stylua-ignored, so change the
+  pin and run `nvl install` rather than editing it. Specs import the
   spec API from it, i.e., `describe`, `it`, and `assert` are locals, not
   busted globals. Its `assert.deep_equal` takes `(got, want)`.
 

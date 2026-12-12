@@ -63,17 +63,17 @@ reaches Neovim as `VimResized`, so images follow those.
 ## Installation
 
 Vendor img.nvim into your plugin with
-[nvim-bundle](https://github.com/jrop/nvim-bundle#install):
+[nvelope](https://github.com/jrop/nvelope.nvim#install):
 
 ```sh
-nvim-bundle install jrop/img.nvim img
+nvl install jrop/img.nvim img
 ```
 
 This bundles `img`, `img.placement`, `img.kitty`, and `img.source` into one file,
 `lua/<your-plugin>/vendor/img.lua`, and records the release it used in
-`nvim-bundle.json`. Your code loads it with
+`nvelope.json`. Your code loads it with
 `require '<your-plugin>.vendor.img'`. Append `@<tag>` to the repository to pin
-another release, and run `nvim-bundle update img` to move to the newest one.
+another release, and run `nvl update img` to move to the newest one.
 
 The library is plain Lua, so adding the repository to your runtimepath also
 works, in which case it loads as `require 'img'`.
