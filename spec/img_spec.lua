@@ -724,6 +724,8 @@ describe('img on a kitty terminal', function()
     with_buf({ '1', '2', '3', '4', '5', '6', '7', '8' }, function()
       Terminal.with({ remote = false }, function(term)
         local win = vim.api.nvim_get_current_win()
+        ---@diagnostic disable-next-line: deprecated switch to nvim_win_resize
+        ---when we don't support old versions of Neovim
         vim.api.nvim_win_set_height(win, 5)
         local image = Img.buffer { bufnr = 0 }
         -- Line 4 is the window's fourth row, so two of the four rows fit.
@@ -848,10 +850,8 @@ describe('img on a kitty terminal', function()
       if not ok then error(err) end
 
       for _, id in ipairs(created) do
-        for _, event in ipairs { 'WinScrolled', 'BufDelete' } do
-          for _, autocmd in ipairs(vim.api.nvim_get_autocmds { event = event }) do
-            assert.not_equal(autocmd.id, id, 'autocmd ' .. id .. ' leaked past delete')
-          end
+        for _, autocmd in ipairs(vim.api.nvim_get_autocmds {}) do
+          assert.not_equal(autocmd.id, id, 'autocmd ' .. id .. ' leaked past delete')
         end
       end
     end)
@@ -941,7 +941,7 @@ describe('img on a kitty terminal', function()
     end)
   end)
 
-  it('deletes every image on exit, and a later layout change puts none back', function()
+  it('deletes every image on exit', function()
     with_buf({}, function()
       Terminal.with({ remote = false }, function(term)
         Img.buffer({ bufnr = 0 })
@@ -953,49 +953,6 @@ describe('img on a kitty terminal', function()
         vim.api.nvim_exec_autocmds('VimLeavePre', {})
         assert.deep_equal(term.images, {})
         assert.deep_equal(term.placements, {})
-
-        vim.api.nvim_exec_autocmds('WinScrolled', {})
-        vim.wait(20)
-        assert.deep_equal(term.images, {})
-      end)
-    end)
-  end)
-
-  it('shows an image again after a terminal resize clears the screen', function()
-    with_buf({}, function()
-      Terminal.with({ remote = false }, function(term)
-        local bytes = png(40, 20, 'PIXELS')
-        local image = Img.window { win = 0 }
-        image:update { src = Img.png(bytes), row = 0, col = 0, width = 4, height = 2 }
-
-        -- Neovim's UI clears the whole screen after a terminal resize, and
-        -- Ghostty deletes the images on screen with it.
-        term:write '\027[2J'
-        vim.api.nvim_exec_autocmds('VimResized', {})
-        vim.wait(20)
-
-        local shown = term:visible()
-        assert.equal(#shown, 1)
-        assert.equal(shown[1].data, bytes)
-        image:delete()
-      end)
-    end)
-  end)
-
-  it('deletes the old copy after a terminal resize on a terminal that kept it', function()
-    with_buf({}, function()
-      Terminal.with({ remote = false }, function(term)
-        local image = Img.window { win = 0 }
-        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
-
-        -- Without a clear, the terminal still holds the first upload, so the
-        -- resize's upload must not leave it behind.
-        vim.api.nvim_exec_autocmds('VimResized', {})
-        vim.wait(20)
-
-        assert.equal(#term:visible(), 1)
-        assert.equal(vim.tbl_count(term.images), 1)
-        image:delete()
       end)
     end)
   end)

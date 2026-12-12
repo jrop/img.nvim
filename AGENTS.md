@@ -30,12 +30,15 @@ All tasks use `mise`:
 - `mise run fmt` — format with stylua
 - `mise run fmt:check` — check formatting
 - `mise run lint` — type-check with `emmylua_check` (warnings are errors)
-- `mise run test` — run the specs against Neovim nightly
+- `mise run test` — run the specs against the default Neovim (`nvim_default` in
+  `mise.toml`)
+- `mise run test:all` — run the specs against every version in `nvim_versions`:
+  the oldest supported release (0.10) through nightly
 - `mise run test:version [--coverage] <version>` — run the specs against one
   Neovim version, which mise installs first (`nightly` is refreshed when its tag
   moves)
-- `mise run test:coverage` — run the nightly specs with line coverage
-- `mise run ci` — `fmt:check` → `lint` → `test`
+- `mise run test:coverage` — run the default version's specs with line coverage
+- `mise run ci` — `fmt:check` → `lint` → `test:all`
 
 The specs run on test.nvim's own runner, so the suite needs no Lua, luarocks,
 or busted install. Run one spec file, or narrow by case name, by invoking the
@@ -49,7 +52,7 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
 ## Architecture
 
 - **`lua/img.lua`** — placement facade: `available`, `cell_size`, `png`, `rgba`, `file`,
-  `buffer`, `window`, `editor`, `new`, `update`, `delete`. It owns the
+  `buffer`, `window`, `editor`, `update`, `delete`. It owns the
   slot-to-placement map, uploads a source once per change, and puts on every
   projection.
 - **`lua/img/placement.lua`** — `buffer`, `window`, and `editor` slot resolvers.
@@ -84,7 +87,7 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
 - **`spec/img_spec.lua`** — host-side sources, uploads, cropping, partial
   updates, window/editor anchors, the terminal probe, and lifecycle tests.
 - **`spec/img_viewport_spec.lua`** — child-nvim tests for real window geometry,
-  `WinScrolled`, cropping on a real scroll, tab switches, window placements, and
+  the pass after each redraw, cropping on a real scroll, terminal resizes, tab switches, window placements, and
   buffer-wipe cleanup.
 - **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
   RPC harness, runner, and coverage), vendored by `nvim-bundle` from
@@ -101,15 +104,17 @@ never load a downstream consumer.
 
 ## Test environment
 
-The host (test runner) nvim does not dispatch `WinScrolled`, so the viewport
+`img` projects every image in one pass after each redraw, and the host (test
+runner) nvim never redraws. So any spec that depends on the pass running by
+itself, rather than on an explicit `update`, belongs in the viewport spec. That
 spec runs in a child `nvim --headless --embed` via the vendored `test.Nvim`
-harness. The child has a real event loop driven by RPC, so viewport autocmds fire
-naturally.
+harness, which redraws its screen and has a real event loop driven by RPC.
 
 Two scheduling details shape those tests:
 
 1. `screenpos` is only valid on an RPC round-trip after the buffer is created.
-2. `WinScrolled` callbacks run on the round-trip after the one that scrolls.
+2. The pass a redraw schedules runs on the round-trip after the one that moved
+   the text.
 
 Assertions therefore read state in a chunk distinct from the one that caused
 the move. Every `Nvim:run` closure is `string.dump`'d with no upvalues, so
@@ -128,7 +133,7 @@ and no optional describe that disappears on a fresh clone.
   window text-area offset, or an editor-grid offset.
 - `img`'s `update` is a partial merge: omitted fields stay unchanged. Removing
   an image is `delete()`, not an update with an empty source.
-- `img` owns the placement-to-window map and the viewport autocmds, so callers
+- `img` owns the placement-to-window map and the pass after each redraw, so callers
   only state the current cell and box.
 - Keep the package boundary: do not add canvas, color, font, or math modules
   here. `img` consumes PNG bytes, raw RGBA, or a PNG path; it never renders or

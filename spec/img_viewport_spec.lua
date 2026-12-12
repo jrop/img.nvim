@@ -7,14 +7,15 @@
 
 --- Viewport integration tests for img.nvim.
 ---
---- Runs in a child `nvim --headless --embed` because `WinScrolled` (the
---- scroll-tracking correctness condition) fires there but never in the host
---- test runner. The child also gives real window geometry for `screenpos`.
+--- Runs in a child `nvim --headless --embed` because img projects its images
+--- after each redraw, and the child redraws its screen while the host test
+--- runner does not. The child also gives real window geometry for `screenpos`.
 ---
 --- Two child-scheduling details shape these tests: `screenpos` is only valid on
---- an RPC round-trip after the buffer is created, and `WinScrolled` callbacks
---- run on the round-trip after the one that scrolls. Each assertion therefore
---- reads state in a chunk distinct from the one that caused the move. Each
+--- an RPC round-trip after the buffer is created, and the pass a redraw
+--- schedules runs on the round-trip after the one that moved the text. Each
+--- assertion therefore reads state in a chunk distinct from the one that caused
+--- the move. Each
 --- `run` closure is `string.dump`'d with no upvalues, so shared state
 --- lives in child globals.
 local Test = require 'img.vendor.test'
@@ -29,12 +30,14 @@ describe('img viewport projection', function()
   before_each(function()
     nv = Nvim.start { rows = 20, columns = 60 }
     -- The child's writes go to the same fake terminal the host specs use, and
-    -- the terminal counts as local, as it does for most sessions.
+    -- the terminal counts as local and outside tmux, whatever shell runs the
+    -- specs.
     nv:run(function(...)
       local terminal_path = ...
       _G.term = dofile(terminal_path).new()
       vim.api.nvim_ui_send = function(s) _G.term:write(s) end
       vim.env.SSH_CONNECTION, vim.env.SSH_TTY = nil, nil
+      vim.env.TMUX, vim.env.TMUX_PANE = nil, nil
       -- A 40x20 PNG header, which is all img reads from a PNG.
       _G.PNG = '\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\40\0\0\0\20'
     end, vim.fn.getcwd() .. '/spec/terminal.lua')
@@ -312,6 +315,237 @@ describe('img viewport projection', function()
     local shown = visible()
     assert.equal(#shown, 1)
     assert.equal(shown[1].row, screen_row(1))
+  end)
+
+  it('keeps the image on its line as lines are added and removed above it', function()
+    make_buffer()
+    create_image(3, 2, 4, 2)
+    assert.equal(visible()[1].row, screen_row(5))
+
+    nv:run(function() vim.api.nvim_buf_set_lines(_G.buf, 0, 0, false, { 'a', 'b', 'c' }) end)
+    nv:drain()
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(8), 3 })
+
+    nv:run(function() vim.api.nvim_buf_set_lines(_G.buf, 0, 5, false, {}) end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(3))
+
+    nv:run(function() vim.api.nvim_buf_set_lines(_G.buf, 10, 10, false, { 'below' }) end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(3))
+  end)
+
+  it('keeps the column with its text, and deletes its own extmark with the image', function()
+    make_buffer()
+    create_image(3, 2, 4, 2)
+    nv:run(function() vim.api.nvim_buf_set_text(_G.buf, 4, 0, 4, 0, { 'xyz' }) end)
+    nv:drain()
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(5), 6 })
+
+    local marks = nv:run(function()
+      local ns = vim.api.nvim_get_namespaces()['img.pin']
+      local before = #vim.api.nvim_buf_get_extmarks(_G.buf, ns, 0, -1, {})
+      _G.image:delete()
+      return { before, #vim.api.nvim_buf_get_extmarks(_G.buf, ns, 0, -1, {}) }
+    end)
+    assert.deep_equal(marks, { 1, 0 })
+  end)
+
+  it('shows the top of an image on a wrapped line only partly in view', function()
+    make_buffer()
+    local last = nv:run(function()
+      local height = vim.api.nvim_win_get_height(0)
+      vim.api.nvim_buf_set_lines(_G.buf, height - 1, height, false, { ('x'):rep(500) })
+      return { height, vim.fn.line 'w$' }
+    end)
+    local height = last[1] --[[@as integer]]
+    assert.equal(last[2], height - 1)
+
+    create_image(3, 2, height - 1, 0)
+    local shown = visible()
+    assert.equal(#shown, 1)
+    assert.deep_equal({ shown[1].row, shown[1].rows }, { height, 1 })
+  end)
+
+  it(
+    'shows the bottom of an image far above the window when a fold collapses the lines between',
+    function()
+      make_buffer()
+      create_image(3, 3, 0, 0)
+      nv:run(function()
+        vim.wo.foldmethod = 'manual'
+        vim.cmd '2,30fold'
+        vim.fn.winrestview { topline = 31, lnum = 31 }
+      end)
+      nv:drain()
+      local shown = visible()
+      assert.equal(#shown, 1)
+      assert.deep_equal({ shown[1].row, shown[1].rows }, { 1, 1 })
+    end
+  )
+
+  it('treats a column past the end of the line as the end of the line', function()
+    make_buffer()
+    create_image(3, 2, 0, 40)
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(1), 9 })
+  end)
+
+  it('moves a pinned image to the row the caller states next', function()
+    make_buffer()
+    create_image(3, 2, 4, 0)
+    nv:run(function() vim.api.nvim_buf_set_lines(_G.buf, 0, 0, false, { 'a', 'b' }) end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(7))
+
+    nv:run(function() _G.image:update { row = 1 } end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(2))
+
+    nv:run(function() _G.image:update { width = 4 } end)
+    nv:drain()
+    assert.deep_equal({ visible()[1].row, visible()[1].cols }, { screen_row(2), 4 })
+  end)
+
+  it("follows the caller's extmark in row and column, and leaves it in place", function()
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.ns = vim.api.nvim_create_namespace 'caller'
+      _G.mark = vim.api.nvim_buf_set_extmark(_G.buf, _G.ns, 4, 3, {})
+      _G.image = Img.buffer { bufnr = _G.buf }
+      _G.image:update {
+        src = Img.png(_G.PNG),
+        extmark = { ns = _G.ns, id = _G.mark },
+        width = 3,
+        height = 2,
+      }
+    end)
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(5), 4 })
+
+    nv:run(function()
+      vim.api.nvim_buf_set_lines(_G.buf, 0, 0, false, { 'a', 'b' })
+      vim.api.nvim_buf_set_text(_G.buf, 6, 0, 6, 0, { 'xx' })
+    end)
+    nv:drain()
+    assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(7), 6 })
+
+    nv:run(function() _G.image:delete() end)
+    assert.deep_equal(
+      nv:run(function() return vim.api.nvim_buf_get_extmark_by_id(_G.buf, _G.ns, _G.mark, {}) end),
+      { 6, 5 }
+    )
+  end)
+
+  it('hides the image when the caller deletes its extmark, and pins a row passed later', function()
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.ns = vim.api.nvim_create_namespace 'caller'
+      _G.mark = vim.api.nvim_buf_set_extmark(_G.buf, _G.ns, 2, 0, {})
+      _G.image = Img.buffer { bufnr = _G.buf }
+      _G.image:update {
+        src = Img.png(_G.PNG),
+        extmark = { ns = _G.ns, id = _G.mark },
+        width = 3,
+        height = 2,
+      }
+    end)
+    assert.equal(#visible(), 1)
+
+    nv:run(function()
+      vim.api.nvim_buf_del_extmark(_G.buf, _G.ns, _G.mark)
+      _G.image:update {}
+    end)
+    nv:drain()
+    assert.deep_equal(visible(), {})
+
+    nv:run(function()
+      _G.image:update { row = 3, col = 0 }
+      vim.api.nvim_buf_set_lines(_G.buf, 0, 0, false, { 'a' })
+    end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(5))
+  end)
+
+  it('rejects an extmark that does not exist, or one passed with a row', function()
+    make_buffer()
+    local errors = nv:run(function()
+      local Img = require 'img'
+      local ns = vim.api.nvim_create_namespace 'caller'
+      local image = Img.buffer { bufnr = _G.buf }
+      local _, missing = pcall(image.update, image, { extmark = { ns = ns, id = 99 } })
+      local _, both = pcall(image.update, image, { extmark = { ns = ns, id = 1 }, row = 0 })
+      return { missing, both }
+    end)
+    assert.ok(errors[1]:find 'has no extmark 99', errors[1])
+    assert.ok(errors[2]:find 'not both', errors[2])
+  end)
+
+  --- Show a window image, then resize the child's screen, which fires
+  --- `VimResized` and redraws.
+  --- @param clear boolean Whether the terminal deletes its images with the screen.
+  local function resize(clear)
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.image = Img.window { win = 0 }
+      _G.image:update { src = Img.png(_G.PNG), row = 0, col = 0, width = 4, height = 2 }
+    end)
+    assert.equal(uploads(), 1)
+    if clear then nv:run(function() _G.term:write '\027[2J' end) end
+    nv:run(function()
+      vim.o.lines, vim.o.columns = 18, 50
+    end)
+    nv:drain()
+  end
+
+  it('shows an image again after a terminal resize clears the screen', function()
+    resize(true)
+    local shown = nv:run(function() return _G.term:visible() end)
+    assert.equal(#shown, 1)
+    assert.equal(shown[1].data, nv:run(function() return _G.PNG end))
+  end)
+
+  it('uploads again after a terminal resize, and deletes the copy the terminal kept', function()
+    resize(false)
+    assert.equal(uploads(), 2)
+    assert.equal(#visible(), 1)
+    assert.equal(nv:run(function() return vim.tbl_count(_G.term.images) end), 1)
+  end)
+
+  it('puts no image back on a redraw after exit deleted it', function()
+    make_buffer()
+    create_image(3, 2, 0, 0)
+    nv:run(function() vim.api.nvim_exec_autocmds('VimLeavePre', {}) end)
+    scroll_to(1)
+    nv:run(function() vim.cmd 'redraw!' end)
+    nv:drain()
+    assert.deep_equal(nv:run(function() return _G.term.images end), {})
+  end)
+
+  it('writes nothing to the terminal on a redraw that moves no image', function()
+    make_buffer()
+    create_image(3, 2, 4, 0)
+    nv:drain()
+    local function writes_after(f)
+      nv:run(function()
+        _G.writes = 0
+        local write = _G.term.write
+        _G.term.write = function(term, s)
+          _G.writes = _G.writes + 1
+          return write(term, s)
+        end
+      end)
+      nv:run(f)
+      nv:drain()
+      return nv:run(function()
+        _G.term.write = nil
+        return _G.writes
+      end)
+    end
+
+    assert.equal(writes_after(function() vim.cmd 'redraw!' end), 0)
+    assert.equal(writes_after(function() vim.cmd 'normal! \5' end), 1)
   end)
 
   it('deletes the image when the buffer is wiped', function()

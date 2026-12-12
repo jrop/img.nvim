@@ -4,7 +4,7 @@
 --- showing that buffer, a fixed offset inside one window's text area, and an
 --- absolute offset on the editor grid. A placement is a plain function that
 --- answers which screen cells the image occupies right now; this module owns the
---- placement-to-window map, the drawing loop, and the viewport autocmds.
+--- placement-to-window map, the drawing loop, and the redraw that drives it.
 ---
 --- The library owns the map because the terminal paints in absolute screen cells:
 --- a window that scrolls the anchor out of view, closes, or moves to another
@@ -22,55 +22,11 @@ M.png = Source.png
 M.rgba = Source.rgba
 M.file = Source.file
 
-local VIEWPORT_EVENTS = {
-  'WinScrolled',
-  'WinResized',
-  'WinEnter',
-  'WinLeave',
-  'WinNew',
-  'WinClosed',
-  'BufWinEnter',
-  'BufWinLeave',
-  'TabNew',
-  'TabClosed',
-  'VimResized',
-}
-
---- Every image not yet deleted, so a layout change can reach them all.
+--- Every image not yet deleted, which the pass after each redraw projects.
 --- @type table<img.Image, true>
 local live = {}
 
---- Where each window on the current tabpage starts its text, as one comparable
---- value: the window's position, plus the sign, number, and fold columns before
---- its text (`textoff`).
---- @return string
-local function text_origins()
-  local tab = vim.fn.tabpagenr()
-  local parts = {}
-  for _, info in ipairs(vim.fn.getwininfo()) do
-    if info.tabnr == tab then
-      table.insert(
-        parts,
-        ('%d:%d,%d+%d'):format(info.winid, info.winrow, info.wincol, info.textoff)
-      )
-    end
-  end
-  return table.concat(parts, ' ')
-end
-
-local function schedule_all()
-  for image in pairs(live) do
-    image:_schedule()
-  end
-end
-
--- Scroll, resize, and window/tab changes move or hide text on screen without a
--- buffer change for the caller's render cycle to see, so the library re-projects
--- them itself.
-vim.api.nvim_create_autocmd(VIEWPORT_EVENTS, {
-  group = vim.api.nvim_create_augroup('img.viewport', {}),
-  callback = schedule_all,
-})
+local PIN = vim.api.nvim_create_namespace 'img.pin'
 
 -- Images must go with Neovim, but on exit the window and buffer events that
 -- delete them do not fire for every window and buffer. Outside tmux, the
@@ -98,33 +54,40 @@ local clears = 0
 -- After a terminal resize, Neovim's UI clears the whole screen, and some
 -- terminals (Ghostty) delete the images on screen with it, pixels included. A
 -- put of such an id then shows nothing, and `q=2` hides the error. So treat
--- every upload as gone and send the pixels again. The projection the resize
+-- every upload as gone and send the pixels again. The pass the resize's redraw
 -- causes is scheduled, so it runs after this count goes up.
 vim.api.nvim_create_autocmd('VimResized', {
   group = vim.api.nvim_create_augroup('img.resize', {}),
   callback = function() clears = clears + 1 end,
 })
 
-local last_origins = ''
+local pending = false
 
--- Text can move on screen without its window resizing or scrolling, and then no
--- autocmd fires: `:wincmd H` moves a whole window, and a sign column that opens
--- pushes the text right, and neither fires any. The screen is redrawn, though,
--- so compare where each window's text starts after each redraw, and re-project
--- when any moved.
+-- Anything that moves text on screen makes Neovim redraw: a scroll, a resize, a
+-- tab switch, a float, `:wincmd H`, a sign column that opens, an edit that moves
+-- an extmark. So after each redraw, project every image against one snapshot
+-- of the screen. The pass waits for the event loop, because the terminal must
+-- not be written to in the middle of a redraw, and the redraws before it share
+-- it. A pass that changes nothing writes nothing, and it causes no redraw.
 vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout', {
   on_end = function()
-    local origins = text_origins()
-    if origins == last_origins then return end
-    last_origins = origins
-    schedule_all()
+    if pending then return end
+    pending = true
+    vim.schedule(function()
+      pending = false
+      local screen = Placements.screen()
+      for image in pairs(live) do
+        image:_project(screen)
+      end
+    end)
   end,
 })
 
+--- An image's anchor is fixed when it is created. To show one somewhere else,
+--- delete it and create another.
 --- @class img.NewOpts
---- @field placement? img.Placement Placement strategy; defaults to buffer.
 --- @field bufnr? integer Buffer to anchor in, or the image's lifetime owner.
---- @field win? integer Window to anchor in; required for a window placement.
+--- @field win? integer Window to anchor in; for a window image only.
 
 --- Geometry and source fields for an update. Omitted fields keep their current
 --- values.
@@ -132,35 +95,41 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 --- `row` and `col` are 0-based positions in the placement's space: a buffer
 --- cell, an offset from a window's text area, or an offset from the editor grid.
 --- `width` and `height` are always screen cells.
+---
+--- A buffer image always follows an extmark, so edits carry it along with its
+--- text. A buffer `row` and `col` place an extmark the library owns and deletes
+--- with the image; the row must exist, and a column past the end of the line
+--- means the end of the line. An `extmark` of the caller's is followed instead,
+--- and the library never deletes it. Edits move either one on screen by
+--- themselves, but moving or deleting the caller's extmark through the extmark
+--- API redraws nothing, so call `update` after doing so.
 --- @class img.UpdateOpts
 --- @field src? img.Source From `img.png`, `img.rgba`, or `img.file`.
 --- @field row? integer 0-based row in the placement's space.
 --- @field col? integer 0-based column in the placement's space.
+--- @field extmark? { ns: integer, id: integer } An extmark in a buffer image's buffer to follow, in place of `row` and `col`.
 --- @field width? integer Box width, in screen cells.
 --- @field height? integer Box height, in screen cells.
 --- @field zindex? integer Stacking order among images.
 --- @field under_floats? boolean Leave out the cells that floating windows above
 --- the image's window cover, so the image never paints over them. Off unless set.
---- @field placement? img.Placement Replace the placement strategy.
---- @field bufnr? integer Replace the buffer anchor or lifetime owner.
---- @field win? integer Replace the window anchor.
 
 --- @class img.Image
 --- @field private placement img.Placement
 --- @field private bufnr? integer
 --- @field private win? integer
---- @field private row? integer
---- @field private col? integer
+--- @field private row? integer A window or editor image's offset.
+--- @field private col? integer A window or editor image's offset.
+--- @field private mark? { bufnr: integer, ns: integer, id: integer } The extmark a buffer image follows, which it deletes only when it is in the `img.pin` namespace.
 --- @field private width? integer
 --- @field private height? integer
 --- @field private zindex integer
 --- @field private under_floats? boolean
 --- @field private source? img.Source
 --- @field private upload? { id: integer, source: img.Source, clears: integer } The terminal's copy of a source, and the screen clears it has seen.
---- @field private placements table<string, integer> Slot key -> placement id.
+--- @field private placements table<string, { id: integer, slot?: img.Slot, zindex?: integer }> Slot key -> placement id, and what it last showed.
 --- @field private next_placement integer
 --- @field private alive boolean
---- @field private pending boolean
 --- @field private buffer_autocmd_id? integer
 --- @field private window_autocmd_id? integer
 local Image = {}
@@ -192,28 +161,11 @@ local function resolve_win(win)
   return win
 end
 
---- Create a placement object. Nothing is painted until both a source and a
---- complete box have been supplied to `update`.
---- @param opts? img.NewOpts
+--- @param placement img.Placement
+--- @param bufnr? integer
+--- @param win? integer
 --- @return img.Image
-function M.new(opts)
-  opts = opts or {}
-  local placement = opts.placement
-  if placement == nil then
-    placement = opts.win ~= nil and Placements.window or Placements.buffer
-  end
-
-  local bufnr = opts.bufnr
-  local win = opts.win
-  if placement == Placements.buffer then
-    bufnr = resolve_bufnr(bufnr)
-    win = nil
-  elseif placement == Placements.window then
-    win = resolve_win(win)
-  else
-    win = nil
-  end
-
+local function new(placement, bufnr, win)
   local self = setmetatable({
     placement = placement,
     bufnr = bufnr,
@@ -222,33 +174,29 @@ function M.new(opts)
     placements = {},
     next_placement = 0,
     alive = true,
-    pending = false,
   }, Image)
-
   self:_attach()
   return self
 end
 
---- Create an image anchored to a buffer cell.
---- @param opts? img.NewOpts
+--- Create an image anchored to a buffer cell. Nothing is painted until a source
+--- and a complete box have been supplied to `update`.
+--- @param opts? { bufnr?: integer }
 --- @return img.Image
-function M.buffer(opts)
-  return M.new(vim.tbl_extend('force', opts or {}, { placement = Placements.buffer }))
-end
+function M.buffer(opts) return new(Placements.buffer, resolve_bufnr((opts or {}).bufnr)) end
 
 --- Create an image anchored to a fixed offset inside one window.
 --- @param opts? img.NewOpts
 --- @return img.Image
 function M.window(opts)
-  return M.new(vim.tbl_extend('force', opts or {}, { placement = Placements.window }))
+  opts = opts or {}
+  return new(Placements.window, opts.bufnr, resolve_win(opts.win))
 end
 
 --- Create an image anchored to the editor grid.
---- @param opts? img.NewOpts
+--- @param opts? { bufnr?: integer }
 --- @return img.Image
-function M.editor(opts)
-  return M.new(vim.tbl_extend('force', opts or {}, { placement = Placements.editor }))
-end
+function M.editor(opts) return new(Placements.editor, (opts or {}).bufnr) end
 
 --- Merge the provided fields and redraw.
 --- @param opts? img.UpdateOpts
@@ -259,47 +207,13 @@ function Image:update(opts)
   -- A partial update leaves an omitted source alone. Removing the image is
   -- `delete()`, not an update with an empty source.
   if opts.src ~= nil then self.source = opts.src end
-
-  local retarget = false
-  if opts.placement ~= nil and opts.placement ~= self.placement then
-    self.placement = opts.placement
-    -- A reference belongs to the space that used it. Drop the old one unless the
-    -- caller supplies a replacement in the same update.
-    if self.placement ~= Placements.window then self.win = nil end
-    if self.placement ~= Placements.buffer and opts.bufnr == nil then self.bufnr = nil end
-    retarget = true
-  end
-  if opts.bufnr ~= nil then
-    self.bufnr = resolve_bufnr(opts.bufnr)
-    retarget = true
-  end
-  if opts.win ~= nil and self.placement == Placements.window then
-    self.win = resolve_win(opts.win)
-    retarget = true
-  end
-
-  if self.placement == Placements.buffer and self.bufnr == nil then
-    self.bufnr = resolve_bufnr(nil)
-    retarget = true
-  end
-  if self.placement == Placements.window and self.win == nil then
-    self.win = resolve_win(nil)
-    retarget = true
-  end
-
-  if retarget then
-    self:_remove_all()
-    self:_reattach()
-  end
-
-  if opts.row ~= nil then self.row = opts.row end
-  if opts.col ~= nil then self.col = opts.col end
+  self:_anchor(opts)
   if opts.width ~= nil then self.width = opts.width end
   if opts.height ~= nil then self.height = opts.height end
   if opts.zindex ~= nil then self.zindex = opts.zindex end
   if opts.under_floats ~= nil then self.under_floats = opts.under_floats end
 
-  self:_project()
+  self:_project(Placements.screen())
 end
 
 --- Remove every placement and tracking autocmd. Idempotent.
@@ -311,18 +225,14 @@ function Image:delete()
 end
 
 --- Project the current box and source onto every slot the placement resolves.
---- Runs after a render and from viewport events.
-function Image:_project()
+--- Runs from `update` and from the pass after each redraw.
+--- @param screen img.Screen
+function Image:_project(screen)
   if not self.alive then return end
+  local row, col = self:_cell()
 
   -- Nothing to paint, or no complete box yet: remove whatever is on screen.
-  if
-    not self.source
-    or self.row == nil
-    or self.col == nil
-    or self.width == nil
-    or self.height == nil
-  then
+  if not self.source or row == nil or col == nil or self.width == nil or self.height == nil then
     self:_remove_all()
     return
   end
@@ -331,8 +241,8 @@ function Image:_project()
   local box = {
     bufnr = self.bufnr,
     win = self.win,
-    row = self.row,
-    col = self.col,
+    row = row,
+    col = col,
     width = self.width,
     height = self.height,
     source = self.source,
@@ -341,7 +251,7 @@ function Image:_project()
   -- Key each slot by where it is and its place there, so a slot that stays
   -- keeps its placement from one projection to the next.
   local slots = {} --- @type table<string, img.Slot>
-  for where, pieces in pairs(self.placement(box)) do
+  for where, pieces in pairs(self.placement(box, screen)) do
     for i, piece in ipairs(pieces) do
       slots[where .. ':' .. i] = piece
     end
@@ -376,17 +286,22 @@ function Image:_project()
   end
 
   for key, slot in pairs(slots) do
-    if not self.placements[key] then
+    local shown = self.placements[key]
+    if not shown then
       self.next_placement = self.next_placement + 1
-      self.placements[key] = self.next_placement
+      shown = { id = self.next_placement }
+      self.placements[key] = shown
     end
-    Kitty.put(current.id, self.placements[key], slot, self.zindex)
+    if shown.zindex ~= self.zindex or not vim.deep_equal(shown.slot, slot) then
+      Kitty.put(current.id, shown.id, slot, self.zindex)
+      shown.slot, shown.zindex = slot, self.zindex
+    end
   end
 
   -- Slots that closed, stopped showing the buffer, or moved off-grid.
-  for key, placement in pairs(self.placements) do
+  for key, shown in pairs(self.placements) do
     if not slots[key] then
-      Kitty.delete_placement(current.id, placement)
+      Kitty.delete_placement(current.id, shown.id)
       self.placements[key] = nil
     end
   end
@@ -394,24 +309,84 @@ function Image:_project()
 end
 
 --- @private
---- Coalesce a burst of viewport events into one projection. One gesture can
---- fire several events with intermediate states in between, so only the state
---- after the last event is worth projecting.
-function Image:_schedule()
-  if self.pending or not self.alive then return end
-  self.pending = true
-  vim.schedule(function()
-    self.pending = false
-    if self.alive then self:_project() end
-  end)
+--- Apply the anchor fields of an update.
+--- @param opts img.UpdateOpts
+function Image:_anchor(opts)
+  if self.placement ~= Placements.buffer then
+    if opts.extmark then error('img: only a buffer image can follow an extmark', 3) end
+    if opts.row ~= nil then self.row = opts.row end
+    if opts.col ~= nil then self.col = opts.col end
+    return
+  end
+  if opts.extmark then
+    if opts.row ~= nil or opts.col ~= nil then
+      error('img: pass extmark or row/col, not both', 3)
+    end
+    self:_follow(opts.extmark)
+    return
+  end
+  if opts.row ~= nil or opts.col ~= nil then self:_pin(opts.row, opts.col) end
+end
+
+--- @private
+--- The anchor cell now. A buffer image's is where its extmark is, and it has
+--- none before it is placed or after the caller deletes the extmark.
+--- @return integer? row
+--- @return integer? col
+function Image:_cell()
+  if self.placement ~= Placements.buffer then return self.row, self.col end
+  local mark = self.mark
+  if not mark then return nil, nil end
+  local pos = vim.api.nvim_buf_get_extmark_by_id(mark.bufnr, mark.ns, mark.id, {})
+  return pos[1], pos[2]
+end
+
+--- @private
+--- Place the library's own extmark at a buffer cell. An omitted row or column
+--- keeps the current one.
+--- @param row? integer
+--- @param col? integer
+function Image:_pin(row, col)
+  local now_row, now_col = self:_cell()
+  row, col = row or now_row, col or now_col
+  if row == nil or col == nil then error('img: place a buffer image with both row and col', 4) end
+  local bufnr = self.bufnr --[[@as integer]]
+  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1]
+  local own = self.mark and self.mark.ns == PIN and self.mark.id or nil
+  local id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
+  self.mark = { bufnr = bufnr, ns = PIN, id = id }
+end
+
+--- @private
+--- Follow the caller's extmark in place of the library's own.
+--- @param extmark { ns: integer, id: integer }
+function Image:_follow(extmark)
+  local bufnr = self.bufnr --[[@as integer]]
+  if not vim.api.nvim_buf_get_extmark_by_id(bufnr, extmark.ns, extmark.id, {})[1] then
+    error(
+      ('img: buffer %d has no extmark %d in namespace %d'):format(bufnr, extmark.id, extmark.ns),
+      4
+    )
+  end
+  self:_unmark()
+  self.mark = { bufnr = bufnr, ns = extmark.ns, id = extmark.id }
+end
+
+--- @private
+--- Stop following the extmark, and delete it when it is the library's own.
+function Image:_unmark()
+  local mark = self.mark
+  if not mark then return end
+  self.mark = nil
+  if mark.ns == PIN then vim.api.nvim_buf_del_extmark(mark.bufnr, PIN, mark.id) end
 end
 
 --- @private
 --- Remove every placement and keep the uploaded image for later puts.
 --- @param id integer The uploaded image.
 function Image:_remove_placements(id)
-  for key, placement in pairs(self.placements) do
-    Kitty.delete_placement(id, placement)
+  for key, shown in pairs(self.placements) do
+    Kitty.delete_placement(id, shown.id)
     self.placements[key] = nil
   end
 end
@@ -425,7 +400,8 @@ function Image:_remove_all()
 end
 
 --- @private
---- Track the image for viewport changes, and register its lifetime autocmds.
+--- Include the image in the pass after each redraw, and register its lifetime
+--- autocmds.
 function Image:_attach()
   live[self] = true
 
@@ -452,6 +428,7 @@ end
 --- Stop tracking the image, and remove its lifetime autocmds.
 function Image:_detach()
   live[self] = nil
+  self:_unmark()
   if self.buffer_autocmd_id then
     pcall(vim.api.nvim_del_autocmd, self.buffer_autocmd_id)
     self.buffer_autocmd_id = nil
@@ -460,12 +437,6 @@ function Image:_detach()
     pcall(vim.api.nvim_del_autocmd, self.window_autocmd_id)
     self.window_autocmd_id = nil
   end
-end
-
---- @private
-function Image:_reattach()
-  self:_detach()
-  if self.alive then self:_attach() end
 end
 
 return M

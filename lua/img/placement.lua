@@ -45,7 +45,7 @@ local M = {}
 --- @field source img.Source The pixels the box shows, which a slot crops.
 --- @field under_floats? boolean Leave out the cells floats above the box cover.
 
---- @alias img.Placement fun(box: img.Box): table<string|integer, img.Slot[]>
+--- @alias img.Placement fun(box: img.Box, screen: img.Screen): table<string|integer, img.Slot[]>
 
 --- @param v number
 --- @return integer
@@ -108,11 +108,12 @@ end
 
 --- The screen cells that floats stacked above `zindex` cover, borders and
 --- winbars included. A window that is not a float stacks at 0.
+--- @param wins integer[]
 --- @param zindex integer
 --- @return img.Rect[]
-local function floats_above(zindex)
+local function floats_above(wins, zindex)
   local covers = {}
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  for _, win in ipairs(wins) do
     local config = vim.api.nvim_win_get_config(win)
     if config.relative ~= '' and not config.hide and (config.zindex or 0) > zindex then
       local info = assert(vim.fn.getwininfo(win)[1])
@@ -137,6 +138,84 @@ local function floats_above(zindex)
   return covers
 end
 
+--- One window's geometry, as of a screen snapshot.
+--- @class img.View
+--- @field region img.Rect The window's text area on screen.
+--- @field topline integer 1-based first line in view.
+--- @field lastline integer 1-based last line fully in view.
+--- @field leftcol integer
+--- @field zindex integer What the window stacks at: its zindex, or 0.
+
+--- A window's geometry, or nil when the window is not on the grid.
+---
+--- The first visible text cell is the origin. screenpos() already accounts for
+--- borders, winbars, number/sign columns, folds, and the current scroll, which
+--- manual winrow/wincol arithmetic cannot do for a bordered float.
+--- @param winid integer
+--- @return img.View?
+local function read_view(winid)
+  -- `update` can project before the redraw that recomputes w_botline, and
+  -- screenpos() judges visibility against w_botline. An anchor that just
+  -- scrolled into view from below would read as invisible (row 0). line('w$')
+  -- runs validate_botline_win(), which recomputes it without moving the view,
+  -- and it gives the last line in view.
+  local lastline = vim.fn.line('w$', winid)
+  local info = vim.fn.getwininfo(winid)[1]
+  if not info then return nil end
+  -- getwininfo() only reports leftcol from 0.11 on.
+  local saved = vim.api.nvim_win_call(winid, vim.fn.winsaveview)
+  local origin = vim.fn.screenpos(winid, saved.topline, saved.leftcol + 1)
+  if origin.row == 0 then return nil end
+  return {
+    region = {
+      row = origin.row,
+      col = origin.col,
+      width = info.width - info.textoff,
+      height = info.height,
+    },
+    topline = saved.topline,
+    lastline = lastline,
+    leftcol = saved.leftcol,
+    zindex = vim.api.nvim_win_get_config(winid).zindex or 0,
+  }
+end
+
+--- The screen as of one projection pass. Every image projected in the pass
+--- shares it, so each window's geometry is read once rather than once per
+--- image.
+--- @class img.Screen
+--- @field wins integer[] The current tabpage's windows.
+--- @field private views table<integer, img.View|false>
+--- @field private covers table<integer, img.Rect[]>
+local Screen = {}
+Screen.__index = Screen
+
+--- A snapshot of the screen as it is now. It goes stale as soon as the layout
+--- changes, so take one per pass.
+--- @return img.Screen
+function M.screen()
+  return setmetatable({ wins = vim.api.nvim_tabpage_list_wins(0), views = {}, covers = {} }, Screen)
+end
+
+--- @param winid integer
+--- @return img.View?
+function Screen:view(winid)
+  local view = self.views[winid]
+  if view == nil then
+    view = read_view(winid) or false
+    self.views[winid] = view
+  end
+  return view or nil
+end
+
+--- @param zindex integer
+--- @return img.Rect[]
+function Screen:floats_above(zindex)
+  local covers = self.covers[zindex] or floats_above(self.wins, zindex)
+  self.covers[zindex] = covers
+  return covers
+end
+
 --- The parts of `rect` inside `region` and, when the box asks, outside the
 --- floats stacked above `zindex`, as slots.
 ---
@@ -147,12 +226,13 @@ end
 --- @param rect img.Rect Where the whole image would be on screen.
 --- @param region img.Rect
 --- @param zindex integer What the box stacks at: its window's zindex, or 0.
+--- @param screen img.Screen
 --- @return img.Slot[]
-local function clip(box, rect, region, zindex)
+local function clip(box, rect, region, zindex, screen)
   local visible = intersect(rect, region)
   if not visible then return {} end
   local pieces = { visible }
-  for _, cover in ipairs(box.under_floats and floats_above(zindex) or {}) do
+  for _, cover in ipairs(box.under_floats and screen:floats_above(zindex) or {}) do
     local uncovered = {}
     for _, piece in ipairs(pieces) do
       vim.list_extend(uncovered, subtract(piece, cover))
@@ -180,65 +260,47 @@ local function clip(box, rect, region, zindex)
   end, pieces)
 end
 
---- A window's text area on screen, and its scroll, or nil when the window is not
---- on the grid.
----
---- The first visible text cell is the origin. screenpos() already accounts for
---- borders, winbars, number/sign columns, folds, and the current scroll, which
---- manual winrow/wincol arithmetic cannot do for a bordered float.
 --- @param winid integer
---- @return img.Rect?
---- @return { topline: integer, leftcol: integer }?
-local function text_area(winid)
-  local info = vim.fn.getwininfo(winid)[1]
-  if not info then return nil end
-  -- getwininfo() only reports leftcol from 0.11 on.
-  local view = vim.api.nvim_win_call(winid, vim.fn.winsaveview)
-  local origin = vim.fn.screenpos(winid, view.topline, view.leftcol + 1)
-  if origin.row == 0 then return nil end
-  local area = {
-    row = origin.row,
-    col = origin.col,
-    width = info.width - info.textoff,
-    height = info.height,
-  }
-  return area, view
+--- @param first integer 0-based.
+--- @param last integer 0-based, inclusive.
+--- @return integer
+local function text_rows(winid, first, last)
+  return vim.api.nvim_win_text_height(winid, { start_row = first, end_row = last }).all
 end
 
 --- Screen rows from the window's first text row down to buffer line `row`
---- (0-based), negative when the line is above the window.
+--- (0-based), negative when the line is above the window, or nil when an image
+--- `height` rows tall starting there ends above the window.
+---
+--- Counting rows costs time in proportion to the lines counted, and an anchor
+--- far above the window has hundreds. The `height` lines just above the window
+--- fill at least `height` rows unless folds or conceal collapse them, so they
+--- settle most anchors, and only a collapsed stretch needs the full count.
 --- @param winid integer
 --- @param topline integer 1-based.
 --- @param row integer
---- @return integer
-local function rows_below_top(winid, topline, row)
+--- @param height integer
+--- @return integer?
+local function rows_below_top(winid, topline, row, height)
   local top = topline - 1
-  if row == top then return 0 end
-  if row < top then
-    return -vim.api.nvim_win_text_height(winid, { start_row = row, end_row = top - 1 }).all
-  end
-  return vim.api.nvim_win_text_height(winid, { start_row = top, end_row = row - 1 }).all
+  if row >= top then return row == top and 0 or text_rows(winid, top, row - 1) end
+  local near = math.max(row, top - height)
+  local rows = text_rows(winid, near, top - 1)
+  if rows >= height then return nil end
+  if near > row then rows = text_rows(winid, row, top - 1) end
+  return -rows
 end
-
---- @param winid integer
---- @return integer
-local function zindex_of(winid) return vim.api.nvim_win_get_config(winid).zindex or 0 end
 
 --- The pieces of a buffer box in one window showing its buffer.
 --- @param box img.Box
 --- @param bufnr integer
 --- @param winid integer
+--- @param screen img.Screen
 --- @return img.Slot[]
-local function buffer_slots(box, bufnr, winid)
-  -- WinScrolled fires before update_screen() recomputes w_botline, and
-  -- screenpos() judges visibility against w_botline. An anchor that just
-  -- scrolled into view from below would read as invisible (row 0), so the
-  -- image would be deleted but never redrawn. line('w$') runs
-  -- validate_botline_win(), which recomputes it without moving the view.
-  vim.fn.line('w$', winid)
-
-  local region, view = text_area(winid)
-  if not region or not view then return {} end
+local function buffer_slots(box, bufnr, winid, screen)
+  local view = screen:view(winid)
+  -- The line after the last full one may still show its top rows.
+  if not view or box.row > view.lastline then return {} end
 
   local rect = { row = 0, col = 0, width = box.width, height = box.height }
   local pos = vim.fn.screenpos(winid, box.row + 1, box.col + 1)
@@ -248,37 +310,30 @@ local function buffer_slots(box, bufnr, winid)
     -- screenpos() only answers for a cell on screen. An anchor scrolled out of
     -- view may still have part of its image in view, so count the rows and
     -- columns between it and the window's first text cell instead.
+    local rows = rows_below_top(winid, view.topline, box.row, box.height)
+    if not rows then return {} end
     local line = vim.api.nvim_buf_get_lines(bufnr, box.row, box.row + 1, false)[1] or ''
-    rect.row = region.row + rows_below_top(winid, view.topline, box.row)
-    rect.col = region.col + vim.fn.strdisplaywidth(line:sub(1, box.col)) - view.leftcol
+    rect.row = view.region.row + rows
+    rect.col = view.region.col + vim.fn.strdisplaywidth(line:sub(1, box.col)) - view.leftcol
   end
-  return clip(box, rect, region, zindex_of(winid))
+  return clip(box, rect, view.region, view.zindex, screen)
 end
 
 --- Paint at a buffer cell in every window on the current tabpage showing it.
 --- @param box img.Box
+--- @param screen img.Screen
 --- @return table<integer, img.Slot[]>
-local function buffer(box)
+local function buffer(box, screen)
   local slots = {} --- @type table<integer, img.Slot[]>
   local bufnr = box.bufnr
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return slots end
 
-  for _, winid in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  for _, winid in ipairs(screen.wins) do
     if vim.api.nvim_win_get_buf(winid) == bufnr then
-      slots[winid] = buffer_slots(box, bufnr, winid)
+      slots[winid] = buffer_slots(box, bufnr, winid, screen)
     end
   end
   return slots
-end
-
---- Whether `winid` belongs to the current tabpage's grid.
---- @param winid integer
---- @return boolean
-local function on_grid(winid)
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if win == winid then return true end
-  end
-  return false
 end
 
 --- Paint at a fixed offset inside one window's text area.
@@ -286,27 +341,28 @@ end
 --- Scrolling does not move the image: a window placement is for HUDs and other
 --- overlays that belong to the window rectangle, not to its buffer text.
 --- @param box img.Box
+--- @param screen img.Screen
 --- @return table<integer, img.Slot[]>
-local function window(box)
+local function window(box, screen)
   local winid = box.win
-  if not winid or not vim.api.nvim_win_is_valid(winid) or not on_grid(winid) then return {} end
-
-  local region = text_area(winid)
-  if not region then return {} end
+  if not winid or not vim.tbl_contains(screen.wins, winid) then return {} end
+  local view = screen:view(winid)
+  if not view then return {} end
 
   local rect = {
-    row = region.row + box.row,
-    col = region.col + box.col,
+    row = view.region.row + box.row,
+    col = view.region.col + box.col,
     width = box.width,
     height = box.height,
   }
-  return { [winid] = clip(box, rect, region, zindex_of(winid)) }
+  return { [winid] = clip(box, rect, view.region, view.zindex, screen) }
 end
 
 --- Paint at an offset from the editor grid's top-left corner.
 --- @param box img.Box
+--- @param screen img.Screen
 --- @return table<string, img.Slot[]>
-local function editor(box)
+local function editor(box, screen)
   local ui = vim.api.nvim_list_uis()[1]
   local grid = {
     row = 1,
@@ -316,7 +372,7 @@ local function editor(box)
   }
   local rect = { row = box.row + 1, col = box.col + 1, width = box.width, height = box.height }
   -- An editor image belongs to no window, so every float stacks above it.
-  return { editor = clip(box, rect, grid, 0) }
+  return { editor = clip(box, rect, grid, 0, screen) }
 end
 
 M.buffer = buffer

@@ -118,7 +118,7 @@ local function character_pixels(buf, text)
     pixels[row - 1] = cells
   end
 
-  local tree = assert(assert(vim.treesitter.get_parser(buf, 'lua')):parse())[1]
+  local tree = assert(vim.treesitter.get_parser(buf, 'lua')):parse()[1]
   local query = assert(vim.treesitter.query.get('lua', 'highlights'))
   for id, node in query:iter_captures(tree:root(), buf) do
     local name = query.captures[id]

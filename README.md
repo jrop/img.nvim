@@ -8,8 +8,9 @@ graphics protocol.
 `lua/img.lua` translates a buffer-, window-, or editor-anchored image (a 0-based
 row and column plus a screen-cell box) into kitty graphics placements. For a
 buffer anchor, it finds every window on the current tabpage that shows the
-buffer and paints the box there. It owns the placement-to-window map and the
-viewport tracking, so callers only state the current cell and box.
+buffer and paints the box there. It owns the placement-to-window map, and it
+re-projects every image after each redraw, so callers only state the current
+cell and box.
 
 An image is clipped to the region it may paint in, not hidden. For example, a
 4-row image whose first row scrolls above the window keeps showing its lower 3
@@ -103,6 +104,9 @@ image:update {
   under_floats = false,
 }
 
+--- Follow an extmark of your own in the image's buffer, in place of row and col.
+image:update { extmark = { ns = ns, id = mark_id } }
+
 --- Remove the placement and its tracking autocmds. Idempotent and terminal;
 --- create a new image to show one again.
 image:delete()
@@ -112,8 +116,8 @@ image:delete()
 are a buffer cell; for a window or editor placement they are offsets from that
 region's top-left corner. `width` and `height` are always screen cells.
 
-`Img.new { bufnr = ... }` is the buffer-placement shorthand. Passing `win`
-without a placement selects a window placement.
+An image's anchor is fixed when you create it. To show it somewhere else,
+delete it and create another.
 
 `src` comes from one of three constructors:
 
@@ -150,9 +154,26 @@ and reflects a font-size change on the next call. A terminal that reports no
 pixel size, output that is not a terminal (an embedding GUI, a pipe), and
 Windows all get 8×16, the most common cell size.
 
-Viewport changes are tracked automatically, including `VimResized`. Call
-`update` after a buffer render so a buffer placement follows its anchor's new
-row and column.
+Anything that moves text on screen makes Neovim redraw, such as a scroll, a
+resize, a tab switch, a float, or an edit, so `img` projects every image after
+each redraw. A redraw that moves no image writes nothing to the terminal.
+
+A buffer image always follows an extmark, so it stays with its text as the text
+changes. For example, an image at row 4, column 3 moves to row 6, column 5 when
+two lines are added above it and two characters are typed before it, and an
+edit below it leaves it alone. The extmark comes from one of two places:
+
+- **`row` and `col`** place an extmark that `img` owns, and `img` deletes it with
+  the image. The row must exist in the buffer, so render the lines first. A
+  column past the end of the line means the end of the line, which is also
+  where the terminal would show it.
+- **`extmark = { ns = ns, id = id }`** follows an extmark you already keep, and
+  `img` never deletes it. Edits redraw the screen, which is when `img` notices
+  the extmark moved. Moving or deleting it through the extmark API redraws
+  nothing, so call `image:update {}` after doing that.
+
+Passing `row` or `col` later moves the image to an extmark of its own again,
+and an omitted one keeps its current value.
 
 ## Examples
 
@@ -212,7 +233,8 @@ motion-trail brightness and `fade` when the whole buffer should lose opacity.
 ## Development
 
 ```sh
-mise run test        # nightly
+mise run test        # the default Neovim (nvim_default in mise.toml)
+mise run test:all    # every version in nvim_versions, 0.10 through nightly
 mise run test:version 0.10.4
 mise run fmt:check
 mise run lint

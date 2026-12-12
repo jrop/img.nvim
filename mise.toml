@@ -9,7 +9,7 @@ emmylua_check = "github:EmmyLuaLs/emmylua-analyzer-rust"
 emmylua_ls = "github:EmmyLuaLs/emmylua-analyzer-rust"
 
 [tools]
-"aqua:neovim/neovim" = "0.12.6"
+"aqua:neovim/neovim" = "0.13.0"
 stylua = "2.6.0"
 "github:jrop/nvim-bundle" = "0.5.2"
 
@@ -26,6 +26,16 @@ bin = "emmylua_ls"
 platforms.linux-x64 = { asset_pattern = "emmylua_ls-linux-x64.tar.gz" }
 platforms.macos-arm64 = { asset_pattern = "emmylua_ls-darwin-arm64.tar.gz" }
 platforms.macos-x64 = { asset_pattern = "emmylua_ls-darwin-x64.tar.gz" }
+
+################################################################################
+# Vars
+################################################################################
+
+# The Neovim versions the specs run against. The default is the one `test` and
+# the tools above use, so moving the grid forward is an edit to these lines.
+[vars]
+nvim_default = "0.13.0"
+nvim_versions = "0.10.4 0.11.7 0.12.6 0.13.0 nightly"
 
 ################################################################################
 # Env
@@ -65,17 +75,22 @@ mise install "$tool"
 mise exec "$tool" -- nvim --clean -l lua/img/vendor/test.lua ${usage_coverage:+--coverage}
 '''
 
-# Nightly runs every spec, including the ones that need 0.12's TermResponse
-# replies; `test:version` covers the older releases the library supports.
 [tasks.test]
-run = "mise run test:version nightly"
+run = "mise run test:version {{vars.nvim_default}}"
+
+[tasks."test:all"]
+run = '''
+for v in {{vars.nvim_versions}}; do
+  mise run test:version "$v"
+done
+'''
 
 [tasks."test:coverage"]
-run = "mise run test:version --coverage nightly"
+run = "mise run test:version --coverage {{vars.nvim_default}}"
 
 [tasks.ci]
 run = '''
 mise run fmt:check
 mise run lint
-mise run test
+mise run test:all
 '''
