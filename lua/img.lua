@@ -137,8 +137,30 @@ Image.__index = Image
 
 --- Whether the terminal shows kitty graphics. The probe blocks for up to a
 --- second, so callers should do this once per mount, not per render.
+---
+--- Before Neovim 0.12, and inside tmux, the terminal cannot be asked, so this
+--- assumes it shows graphics and warns once per session. `vim.g.img = true`
+--- silences the warning, and `vim.g.img = false` turns graphics off without
+--- asking, e.g. for a terminal that answers the probe and then draws nothing.
 --- @return boolean
-function M.available() return Kitty.supported() end
+function M.available()
+  if vim.g.img == false then return false end
+  local supported = Kitty.supported()
+  if supported ~= nil then return supported end
+  if vim.g.img == nil and not M._warned then
+    M._warned = true
+    vim.api.nvim_echo({
+      {
+        'img: this Neovim (before 0.12) or tmux cannot ask the terminal whether it shows images. '
+          .. 'Set vim.g.img = true if images show, or false to turn them off.',
+        'WarningMsg',
+      },
+    }, true, {})
+  end
+  return true
+end
+
+M._warned = false
 
 --- The size of one terminal cell, in pixels. An image of `cols * w` by
 --- `rows * h` pixels fills a box of `cols` by `rows` cells exactly, so the

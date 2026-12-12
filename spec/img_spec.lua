@@ -109,19 +109,146 @@ describe('img sources', function()
   end)
 end)
 
-describe('img available before Neovim 0.12', function()
-  -- These versions never report a terminal's reply, so img cannot learn that the
-  -- terminal supports graphics, and assumes it does.
-  if vim.fn.has 'nvim-0.12' == 1 then return end
+describe('img with a terminal that does not read files', function()
+  if vim.fn.has 'nvim-0.12' == 0 then return end
 
-  it('assumes the terminal supports graphics, whatever the environment says', function()
-    local saved = { vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID }
-    local ok, err = pcall(function()
-      vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID = 'xterm-256color', nil, nil
-      assert.equal(Img.available(), true)
+  for _, case in ipairs {
+    { says = 'a file source', source = function(path) return Img.file(path) end },
+    {
+      says = 'an RGBA source',
+      source = function() return Img.rgba(string.rep('\1\2\3\4', 6), 3, 2) end,
+    },
+  } do
+    it('sends ' .. case.says .. ' as base64 once the probe finds that out', function()
+      local path = vim.fn.tempname()
+      write_file(path, png(40, 20, 'FROM-DISK'))
+      with_buf({}, function()
+        Terminal.with({ remote = false, reply = 'OK', files = false }, function(term)
+          assert.equal(Img.available(), true)
+          local image = Img.buffer { bufnr = 0 }
+          image:update { src = case.source(path), row = 0, col = 0, width = 3, height = 1 }
+
+          local shown = term:visible()
+          assert.equal(#shown, 1)
+          assert.equal(term.images[shown[1].image].medium, 'd')
+          image:delete()
+        end)
+      end)
+      os.remove(path)
     end)
-    vim.env.TERM, vim.env.TERM_PROGRAM, vim.env.KITTY_WINDOW_ID = saved[1], saved[2], saved[3]
-    if not ok then error(err) end
+  end
+end)
+
+describe('img available, asked about files', function()
+  if vim.fn.has 'nvim-0.12' == 0 then return end
+
+  it('waits no longer for a terminal that never answers about files', function()
+    Terminal.with({ remote = false, reply = 'OK', files = false }, function()
+      local started = vim.uv.hrtime()
+      assert.equal(Img.available(), true)
+      assert.ok(
+        (vim.uv.hrtime() - started) / 1e6 < 500,
+        'it answered without waiting out the second'
+      )
+    end)
+  end)
+
+  it('keeps sending pixels through a file to a terminal that reads one', function()
+    with_buf({}, function()
+      Terminal.with({ remote = false, reply = 'OK' }, function(term)
+        assert.equal(Img.available(), true)
+        local image = Img.buffer { bufnr = 0 }
+        image:update {
+          src = Img.rgba(string.rep('\1\2\3\4', 6), 3, 2),
+          row = 0,
+          col = 0,
+          width = 3,
+          height = 1,
+        }
+        assert.equal(term.images[term:visible()[1].image].medium, 't')
+        image:delete()
+      end)
+    end)
+  end)
+end)
+
+describe('img available when turned off', function()
+  it('reports no graphics without asking the terminal', function()
+    vim.g.img = false
+    local ok, err = pcall(Terminal.with, { remote = false, reply = 'OK' }, function(term)
+      assert.equal(Img.available(), false)
+      assert.deep_equal(term.writes, {})
+    end)
+    vim.g.img = nil
+    if not ok then error(err, 0) end
+  end)
+end)
+
+describe('img available where the terminal cannot be asked', function()
+  --- The messages `f` echoes, as `{ text, highlight }` pairs.
+  --- @param f fun()
+  --- @return string[][]
+  local function echoes(f)
+    local saved, got = vim.api.nvim_echo, {}
+    vim.api.nvim_echo = function(chunks)
+      vim.list_extend(got, chunks)
+      return 0
+    end
+    local ok, err = pcall(f)
+    vim.api.nvim_echo = saved
+    if not ok then error(err, 0) end
+    return got
+  end
+
+  it('assumes graphics work and warns once that it could not ask', function()
+    local results = {}
+    local warnings = echoes(function()
+      Terminal.with(
+        { remote = false, reply = 'OK', tmux = Terminal.tmux_pane '%21' },
+        function() results = { Img.available(), Img.available() } end
+      )
+    end)
+    assert.deep_equal(results, { true, true })
+    assert.equal(#warnings, 1)
+    assert.equal(warnings[1][2], 'WarningMsg')
+    assert.contains(tostring(warnings[1][1]), 'vim.g.img')
+  end)
+
+  it('stays quiet when vim.g.img says graphics work', function()
+    vim.g.img = true
+    local result
+    local ok, warnings = pcall(echoes, function()
+      Terminal.with(
+        { remote = false, reply = 'OK', tmux = Terminal.tmux_pane '%21' },
+        function() result = Img.available() end
+      )
+    end)
+    vim.g.img = nil
+    if not ok then error(warnings, 0) end
+    assert.equal(result, true)
+    assert.deep_equal(warnings, {})
+  end)
+
+  it('stays quiet where it asks the terminal', function()
+    if vim.fn.has 'nvim-0.12' == 0 then return end
+    local warnings = echoes(function()
+      Terminal.with(
+        { remote = false, reply = 'OK' },
+        function() assert.equal(Img.available(), true) end
+      )
+    end)
+    assert.deep_equal(warnings, {})
+  end)
+
+  it('warns before Neovim 0.12, whatever the environment says', function()
+    if vim.fn.has 'nvim-0.12' == 1 then return end
+    local warnings = echoes(function()
+      Terminal.with(
+        { remote = false, reply = 'OK' },
+        function() assert.equal(Img.available(), true) end
+      )
+    end)
+    assert.equal(#warnings, 1)
   end)
 end)
 

@@ -31,6 +31,17 @@ From 0.12 on, `img` sends its messages through Neovim's UI output, and
 write to the terminal directly and never see its reply, so `available()` returns
 true there without asking, as it does inside tmux.
 
+The same question also asks whether the terminal reads pixels from a file,
+which `img` uses on the local machine because a large frame then does not
+delay the redraws queued behind it. A terminal that takes pixels only inline,
+such as Herdr, gets them as base64 instead, as a terminal over SSH does.
+
+Where the terminal cannot be asked, i.e. before 0.12 and inside tmux,
+`available()` assumes it shows images and warns once per session. Set
+`vim.g.img = true` to silence the warning once you have seen images work.
+Some terminals answer the question and then draw nothing. Only you can see
+that, so `vim.g.img = false` makes `available()` return false without asking.
+
 ### tmux
 
 Inside tmux (`$TMUX` set), `img` wraps each message so tmux passes it to the

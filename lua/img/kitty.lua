@@ -169,11 +169,15 @@ local function temp_file(bytes)
   return path
 end
 
+--- @type boolean?
+M._reads_files = nil
+
+--- Whether the terminal runs on this machine, i.e. not over SSH, where it
+--- cannot see our files.
+--- @return boolean
+local function local_terminal() return vim.env.SSH_CONNECTION == nil and vim.env.SSH_TTY == nil end
+
 --- Upload a source under `id` without showing it.
----
---- Over SSH the terminal cannot read our files, so the pixels must go through
---- Neovim's output as base64. Locally they go through a file instead, which keeps
---- a large frame from delaying the redraws queued behind it.
 --- @param id integer
 --- @param source img.Source
 function M.transmit(id, source)
@@ -182,21 +186,16 @@ function M.transmit(id, source)
     control.f, control.s, control.v = 32, source.width, source.height
   end
 
-  local remote = vim.env.SSH_CONNECTION ~= nil or vim.env.SSH_TTY ~= nil
-  if source.kind == 'file' then
-    if remote then
-      control.t = 'd'
-      send_base64(control, vim.fn.readblob(source.path))
-      return
-    end
-    control.t = 'f'
-    write(apc(control, vim.base64.encode(source.path)))
+  local files = M._reads_files
+  if files == nil then files = local_terminal() end
+  if not files then
+    control.t = 'd'
+    send_base64(control, source.kind == 'file' and vim.fn.readblob(source.path) or source.bytes)
     return
   end
-
-  if remote then
-    control.t = 'd'
-    send_base64(control, source.bytes)
+  if source.kind == 'file' then
+    control.t = 'f'
+    write(apc(control, vim.base64.encode(source.path)))
     return
   end
   control.t = 't'
@@ -242,33 +241,40 @@ end
 --- @param id integer
 function M.delete(id) write(apc { a = 'd', d = 'I', i = id, q = 2 }) end
 
---- Whether the terminal answers the graphics query with OK. Blocks until the
+--- Whether the terminal answers the graphics query with OK, and, as
+--- `_reads_files`, whether it also reads pixels from a file. Blocks until the
 --- reply arrives or a second passes, since a terminal without the protocol
 --- never replies.
 ---
 --- Inside tmux, and before Neovim 0.12, the reply never reaches us: tmux keeps
 --- replies from the terminal to itself, and older versions do not report them.
---- With no way to learn the answer, assume the terminal has the protocol.
---- @return boolean
+--- @return boolean? # Nil there, where the terminal cannot be asked.
 function M.supported()
-  if vim.env.TMUX or vim.fn.has 'nvim-0.12' == 0 then return true end
+  if vim.env.TMUX or vim.fn.has 'nvim-0.12' == 0 then return nil end
 
-  local query_id = M.new_id()
-  local status --- @type string?
+  local file_id, bytes_id = M.new_id(), M.new_id()
+  local replies = {} --- @type table<number, string>
   local autocmd = vim.api.nvim_create_autocmd('TermResponse', {
     callback = function(ev)
       -- Neovim strips the reply's closing ESC \, so the status runs to the end.
       local keys, reply = ev.data.sequence:match '^\027_G([^;]*);([^\027]*)'
-      if not keys or tonumber(keys:match 'i=(%d+)') ~= query_id then return end
-      status = reply
-      return true
+      local id = keys and tonumber(keys:match 'i=(%d+)')
+      if id ~= file_id and id ~= bytes_id then return end
+      replies[id] = reply
+      return id == bytes_id
     end,
   })
-  -- The protocol's own probe: a one-pixel RGB upload that is checked, not stored.
-  write(apc({ a = 'q', i = query_id, s = 1, v = 1, f = 24, t = 'd' }, 'AAAA'))
-  vim.wait(1000, function() return status ~= nil end, 10)
+  -- The protocol's own probe: a one-pixel RGB upload that is checked, not
+  -- stored, once through a file and once as base64. A terminal answers in
+  -- order, so a file query still unanswered when the base64 one is answered
+  -- never will be, and waiting for the second is enough.
+  local through_file = vim.base64.encode(temp_file '\0\0\0')
+  write(apc({ a = 'q', i = file_id, s = 1, v = 1, f = 24, t = 't' }, through_file))
+  write(apc({ a = 'q', i = bytes_id, s = 1, v = 1, f = 24, t = 'd' }, 'AAAA'))
+  vim.wait(1000, function() return replies[bytes_id] ~= nil end, 10)
   pcall(vim.api.nvim_del_autocmd, autocmd)
-  return status == 'OK'
+  M._reads_files = replies[file_id] == 'OK'
+  return replies[bytes_id] == 'OK'
 end
 
 return M

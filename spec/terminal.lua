@@ -8,6 +8,7 @@
 --- Like a real terminal, it reads `t=f` and `t=t` uploads from disk and deletes a
 --- `t=t` file once read.
 
+local Kitty = require 'img.kitty'
 local Tty = require 'img.tty'
 
 --- @class spec.TerminalImage
@@ -48,6 +49,7 @@ local Tty = require 'img.tty'
 --- @field writes string[] Every write, in order.
 --- @field uploads integer Completed uploads, counting re-uploads of the same pixels.
 --- @field reply? string What the terminal answers a query with; nil stays silent.
+--- @field files boolean Whether it reads pixels from files; without, it ignores uploads and queries that name one.
 --- @field tmux? spec.Tmux Set when Neovim runs inside tmux.
 --- @field pending? { keys: table<string, string>, payload: string[] } A chunked upload in progress.
 local Terminal = {}
@@ -56,10 +58,15 @@ Terminal.__index = Terminal
 --- @param reply? string
 --- @return spec.Terminal
 function Terminal.new(reply)
-  return setmetatable(
-    { images = {}, placements = {}, writes = {}, uploads = 0, pending = nil, reply = reply },
-    Terminal
-  )
+  return setmetatable({
+    images = {},
+    placements = {},
+    writes = {},
+    uploads = 0,
+    pending = nil,
+    reply = reply,
+    files = true,
+  }, Terminal)
 end
 
 --- @param control string
@@ -92,6 +99,7 @@ function Terminal:_transmit(keys, payload)
   self.pending = nil
 
   local first = pending.keys
+  if not self.files and (first.t or 'd') ~= 'd' then return end
   local decoded = vim.base64.decode(table.concat(pending.payload))
   local image = {
     format = tonumber(first.f),
@@ -244,7 +252,12 @@ function Terminal:write(s)
       self:_put(keys, cursor)
     elseif action == 'd' then
       self:_delete(keys)
-    elseif action == 'q' and self.reply and not self.tmux then
+    elseif
+      action == 'q'
+      and self.reply
+      and not self.tmux
+      and (self.files or (keys.t or 'd') == 'd')
+    then
       -- Neovim reports a terminal's reply through TermResponse, after the write
       -- returns, and strips the reply's closing ESC \ first. tmux keeps the
       -- reply to itself, even for a query it passed through.
@@ -283,13 +296,16 @@ end
 --- `tmux` puts Neovim inside a tmux pane whose CLI answers from that table;
 --- without it, `$TMUX` is cleared, so a suite run from tmux still talks to the
 --- terminal directly.
---- @param opts { remote: boolean, reply?: string, tmux?: spec.Tmux, window?: img.tty.Window }
+--- @param opts { remote: boolean, reply?: string, files?: boolean, tmux?: spec.Tmux, window?: img.tty.Window }
 --- @param f fun(term: spec.Terminal)
 function Terminal.with(opts, f)
   local term = Terminal.new(opts.reply)
   term.tmux = opts.tmux
+  term.files = opts.files ~= false
   local saved_send, saved_system = vim.api.nvim_ui_send, vim.system
   local saved_window = Tty._window
+  Kitty._reads_files = nil
+  require('img')._warned = false
   Tty._window = function() return opts.window end
   local env_keys = { 'SSH_CONNECTION', 'SSH_TTY', 'TMUX', 'TMUX_PANE' }
   local saved_env = {}
