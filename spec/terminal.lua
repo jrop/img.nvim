@@ -324,7 +324,7 @@ function Terminal.with(opts, f)
   term.files = opts.files ~= false
   local saved_send, saved_system = vim.api.nvim_ui_send, vim.system
   local saved_window = Tty._window
-  Kitty._reads_files = nil
+  Kitty._reads_files, Kitty._supported = nil, nil
   require('img')._warned = false
   Tty._window = function() return opts.window end
   local env_keys = { 'SSH_CONNECTION', 'SSH_TTY', 'TMUX', 'TMUX_PANE' }

@@ -216,6 +216,10 @@ end
 --- @type boolean?
 M._reads_files = nil
 
+--- The terminal's answer to the graphics query, once asked.
+--- @type boolean?
+M._supported = nil
+
 --- Whether the terminal runs on this machine, i.e. not over SSH, where it
 --- cannot see our files.
 --- @return boolean
@@ -293,15 +297,18 @@ end
 function M.delete(id) write(apc { a = 'd', d = 'I', i = id, q = 2 }) end
 
 --- Whether the terminal answers the graphics query with OK, and, as
---- `_reads_files`, whether it also reads pixels from a file. Blocks until the
---- reply arrives or a second passes, since a terminal without the protocol
---- never replies.
+--- `_reads_files`, whether it also reads pixels from a file. The first call
+--- blocks until the reply arrives or a second passes, since a terminal
+--- without the protocol never replies, and later calls reuse its answer.
 ---
 --- Inside tmux, and before Neovim 0.12, the reply never reaches us: tmux keeps
 --- replies from the terminal to itself, and older versions do not report them.
 --- @return boolean? # Nil there, where the terminal cannot be asked.
 function M.supported()
   if vim.env.TMUX or vim.fn.has 'nvim-0.12' == 0 then return nil end
+  if M._supported ~= nil then
+    return M._supported --[[@as boolean]]
+  end
 
   local file_id, bytes_id = M.new_id(), M.new_id()
   local replies = {} --- @type table<number, string>
@@ -325,7 +332,8 @@ function M.supported()
   vim.wait(1000, function() return replies[bytes_id] ~= nil end, 10)
   pcall(vim.api.nvim_del_autocmd, autocmd)
   M._reads_files = replies[file_id] == 'OK'
-  return replies[bytes_id] == 'OK'
+  M._supported = replies[bytes_id] == 'OK'
+  return M._supported
 end
 
 return M

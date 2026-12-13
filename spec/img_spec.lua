@@ -263,6 +263,19 @@ describe('img available', function()
     )
   end)
 
+  it('asks the terminal once, and answers later calls without waiting', function()
+    Terminal.with({ remote = false, reply = 'OK' }, function(term)
+      --- @return integer
+      local function queries()
+        return #vim.tbl_filter(function(w) return w:find('a=q', 1, true) ~= nil end, term.writes)
+      end
+      assert.equal(Img.available(), true)
+      local asked = queries()
+      assert.equal(Img.available(), true)
+      assert.equal(queries(), asked)
+    end)
+  end)
+
   it('rejects a terminal that answers with an error', function()
     Terminal.with(
       { remote = false, reply = 'EINVAL:unsupported' },
