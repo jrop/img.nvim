@@ -335,6 +335,23 @@ describe('img viewport projection', function()
     assert.equal(visible()[1].row, screen_row(3))
   end)
 
+  it('hides the image while deleting every line leaves its anchor past the end', function()
+    make_buffer()
+    create_image(3, 2, 4, 0)
+
+    nv:run(function()
+      vim.cmd 'normal! ggdG'
+      _G.image:update {}
+    end)
+    nv:drain()
+    assert.deep_equal(visible(), {})
+
+    nv:run(function() vim.cmd 'normal! u' end)
+    nv:drain()
+    assert.equal(visible()[1].row, screen_row(5))
+    assert.equal(uploads(), 1, 'the pixels stay uploaded while the image is hidden')
+  end)
+
   it('keeps the column with its text, and deletes its own extmark with the image', function()
     make_buffer()
     create_image(3, 2, 4, 2)

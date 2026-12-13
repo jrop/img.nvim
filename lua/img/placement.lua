@@ -301,6 +301,8 @@ local function buffer_slots(box, bufnr, winid, screen)
   local view = screen:view(winid)
   -- The line after the last full one may still show its top rows.
   if not view or box.row > view.lastline then return {} end
+  -- Deleting every line leaves the buffer's extmarks one row past its end.
+  if box.row >= vim.api.nvim_buf_line_count(bufnr) then return {} end
 
   local rect = { row = 0, col = 0, width = box.width, height = box.height }
   local pos = vim.fn.screenpos(winid, box.row + 1, box.col + 1)
