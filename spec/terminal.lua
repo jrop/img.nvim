@@ -10,12 +10,31 @@
 
 local Kitty = require 'img.kitty'
 local Tty = require 'img.tty'
+local ffi = require 'ffi'
+
+ffi.cdef [[
+  int spec_zlib_uncompress(uint8_t *dest, unsigned long *destLen,
+                           const uint8_t *source, unsigned long sourceLen)
+    __asm__("uncompress");
+]]
+local zlib = ffi.load 'libz.so.1'
+
+--- @param bytes string
+--- @param size integer The decompressed size, which raw pixels always state.
+--- @return string
+local function inflate(bytes, size)
+  local out = ffi.new('uint8_t[?]', size)
+  local len = ffi.new('unsigned long[1]', size) --[[@as integer[] ]]
+  assert(zlib.spec_zlib_uncompress(out, len, bytes, #bytes) == 0, 'corrupt zlib payload')
+  return ffi.string(out, len[0])
+end
 
 --- @class spec.TerminalImage
 --- @field format integer The `f` key: 100 for PNG, 32 for RGBA.
 --- @field medium string The `t` key: d, f, or t.
 --- @field width? integer The `s` key, for raw pixels.
 --- @field height? integer The `v` key, for raw pixels.
+--- @field compressed boolean Whether the payload was zlib-compressed (`o=z`).
 --- @field data string The decoded pixel bytes.
 --- @field path? string The file a `t=f` or `t=t` upload named.
 
@@ -88,6 +107,12 @@ local function read(path)
   return data
 end
 
+--- @param value? string
+--- @return integer
+local function int(value)
+  return assert(tonumber(value), 'expected a number key') --[[@as integer]]
+end
+
 --- @param keys table<string, string>
 --- @param payload string
 function Terminal:_transmit(keys, payload)
@@ -106,9 +131,10 @@ function Terminal:_transmit(keys, payload)
     medium = first.t or 'd',
     width = tonumber(first.s),
     height = tonumber(first.v),
+    compressed = first.o == 'z',
   }
   if image.medium == 'd' then
-    image.data = decoded
+    image.data = image.compressed and inflate(decoded, int(first.s) * int(first.v) * 4) or decoded
   else
     image.path = decoded
     image.data = read(decoded)
@@ -116,12 +142,6 @@ function Terminal:_transmit(keys, payload)
   end
   self.images[tonumber(first.i)] = image
   self.uploads = self.uploads + 1
-end
-
---- @param value? string
---- @return integer
-local function int(value)
-  return assert(tonumber(value), 'expected a number key') --[[@as integer]]
 end
 
 --- @param keys table<string, string>

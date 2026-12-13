@@ -1084,6 +1084,63 @@ describe('img on a kitty terminal', function()
     end)
   end)
 
+  it('keeps the images of two copies of the library apart', function()
+    --- A second copy, as a second plugin vendoring img would load it.
+    local function load_copy()
+      local saved = {}
+      for name, value in pairs(package.loaded) do
+        if name == 'img' or name:match '^img%.' then
+          saved[name], package.loaded[name] = value, nil
+        end
+      end
+      local copy = require 'img'
+      for name in pairs(package.loaded) do
+        if name == 'img' or name:match '^img%.' then package.loaded[name] = nil end
+      end
+      for name, value in pairs(saved) do
+        package.loaded[name] = value
+      end
+      return copy
+    end
+
+    with_buf({ 'one', 'two' }, function()
+      Terminal.with({ remote = false }, function(term)
+        local first = Img.buffer { bufnr = 0 }
+        first:update { src = Img.png(png(40, 20, 'FIRST')), row = 0, col = 0, width = 4, height = 1 }
+        local Copy = load_copy()
+        local second = Copy.buffer { bufnr = 0 }
+        second:update {
+          src = Copy.png(png(40, 20, 'SECOND')),
+          row = 1,
+          col = 0,
+          width = 4,
+          height = 1,
+        }
+
+        local shown = vim.tbl_map(function(p) return p.data end, term:visible())
+        assert.deep_equal(shown, { png(40, 20, 'FIRST'), png(40, 20, 'SECOND') })
+        first:delete()
+        second:delete()
+      end)
+    end)
+  end)
+
+  it('compresses raw pixels sent to a remote terminal', function()
+    with_buf({}, function()
+      Terminal.with({ remote = true }, function(term)
+        local bytes = string.rep('\10\20\30\255', 40 * 20)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.rgba(bytes, 40, 20), row = 0, col = 0, width = 4, height = 2 }
+
+        local shown = term:visible()
+        assert.equal(shown[1].data, bytes)
+        local uploaded = term.images[shown[1].image]
+        assert.deep_equal({ uploaded.medium, uploaded.compressed }, { 'd', true })
+        image:delete()
+      end)
+    end)
+  end)
+
   it('uploads an RGBA source as raw pixels with its size', function()
     with_buf({}, function()
       Terminal.with({ remote = false }, function(term)

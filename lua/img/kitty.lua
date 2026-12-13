@@ -119,6 +119,45 @@ local function write(s)
 end
 
 --------------------------------------------------------------------------------
+-- Compression
+--------------------------------------------------------------------------------
+
+--- The system zlib, or nil when the host has none. The private names bind to
+--- zlib's symbols, so they cannot collide with another module's declarations.
+local ffi = require 'ffi'
+
+--- @return ffi.namespace*?
+local function load_zlib()
+  ffi.cdef [[
+    unsigned long img_zlib_compressBound(unsigned long sourceLen) __asm__("compressBound");
+    int img_zlib_compress2(uint8_t *dest, unsigned long *destLen,
+                           const uint8_t *source, unsigned long sourceLen, int level)
+      __asm__("compress2");
+  ]]
+  -- Linux has an unversioned `libz.so` only with zlib's dev package installed.
+  for _, name in ipairs { 'z', 'libz.so.1' } do
+    local ok, lib = pcall(ffi.load, name)
+    if ok and pcall(function() return lib.img_zlib_compress2, lib.img_zlib_compressBound end) then
+      return lib
+    end
+  end
+end
+
+local zlib = load_zlib()
+
+--- `bytes` as a zlib stream, or nil without a system zlib.
+--- @param bytes string
+--- @return string?
+local function deflate(bytes)
+  if not zlib then return nil end
+  local size = ffi.new('unsigned long[1]', zlib.img_zlib_compressBound(#bytes)) --[[@as integer[] ]]
+  local out = ffi.new('uint8_t[?]', size[0])
+  local rc = zlib.img_zlib_compress2(out, size, bytes, #bytes, -1)
+  if rc ~= 0 then error('img: zlib compression failed with code ' .. rc) end
+  return ffi.string(out, size[0])
+end
+
+--------------------------------------------------------------------------------
 -- Messages
 --------------------------------------------------------------------------------
 
@@ -133,7 +172,12 @@ local function apc(control, payload)
   return '\027_G' .. table.concat(keys, ',') .. (payload and ';' .. payload or '') .. '\027\\'
 end
 
-local next_id = 0
+--- Every copy of img, and any other program on the terminal, shares the
+--- terminal's one id space, so each copy counts up from its own random start.
+--- The start stays below 2^31, which leaves 2^31 ids before the protocol's
+--- 32-bit limit.
+local b1, b2, b3, b4 = assert(vim.uv.random(4)):byte(1, 4)
+local next_id = (b1 % 128 * 16777216 + b2 * 65536 + b3 * 256 + b4) --[[@as integer]]
 
 --- A fresh image id.
 --- @return integer
@@ -190,7 +234,14 @@ function M.transmit(id, source)
   if files == nil then files = local_terminal() end
   if not files then
     control.t = 'd'
-    send_base64(control, source.kind == 'file' and vim.fn.readblob(source.path) or source.bytes)
+    -- PNG and file sources are compressed already, but raw pixels would cross
+    -- the terminal's one channel at full size.
+    local bytes = source.kind == 'file' and vim.fn.readblob(source.path) or source.bytes
+    local packed = source.kind == 'rgba' and deflate(bytes)
+    if packed then
+      control.o, bytes = 'z', packed
+    end
+    send_base64(control, bytes)
     return
   end
   if source.kind == 'file' then

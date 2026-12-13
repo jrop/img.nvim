@@ -64,7 +64,9 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
   them, so a piece that stays keeps its placement.
 - **`lua/img/kitty.lua`** — the protocol messages (upload, put, delete, query)
   and the one write path to the terminal. It also picks how pixels travel: as a
-  file the terminal reads when it is local, or as base64 over SSH. Inside tmux,
+  file the terminal reads when it is local, or as base64 over SSH, with raw
+  pixels zlib-compressed through the system zlib. Image ids count up from a
+  random start, so vendored copies do not collide. Inside tmux,
   it wraps each write for passthrough, offsets puts by the pane's position, and
   sets and restores the pane's `allow-passthrough`.
 - **`lua/img/tty.lua`** — the terminal window's geometry: `cell_size`, read

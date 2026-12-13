@@ -144,7 +144,14 @@ placements, so scrolling costs under a hundred bytes per window. A local termina
 receives the pixels through a file it reads and deletes, which keeps a large
 frame from delaying Neovim's own redraws. Over SSH (`SSH_CONNECTION` or `SSH_TTY`
 set), the terminal cannot read our files, so the pixels go through Neovim's
-output as base64 instead.
+output as base64 instead. Raw pixels from `Img.rgba` are zlib-compressed on
+that path when the system has zlib, which macOS and Linux ship, because the
+terminal has one channel and an uncompressed frame would hold up everything
+behind it. PNG and file sources go as they are, since they are compressed
+already.
+
+Each copy of `img` numbers its uploads from a random start, so two plugins that
+each vendor `img` do not replace each other's images on the terminal.
 
 `under_floats = true` keeps an image from painting over floating windows, such
 as notifications and completion menus. The terminal cannot do this itself,
