@@ -17,12 +17,22 @@ ffi.cdef [[
                            const uint8_t *source, unsigned long sourceLen)
     __asm__("uncompress");
 ]]
-local zlib = ffi.load 'libz.so.1'
+--- The host's zlib, found by the names `img.kitty` tries, or nil when the host has none.
+--- @type ffi.namespace*?
+local zlib
+for _, name in ipairs { 'z', 'libz.so.1' } do
+  local ok, lib = pcall(ffi.load, name)
+  if ok then
+    zlib = lib
+    break
+  end
+end
 
 --- @param bytes string
 --- @param size integer The decompressed size, which raw pixels always state.
 --- @return string
 local function inflate(bytes, size)
+  assert(zlib, 'a compressed upload needs the host zlib to inflate it')
   local out = ffi.new('uint8_t[?]', size)
   local len = ffi.new('unsigned long[1]', size) --[[@as integer[] ]]
   assert(zlib.spec_zlib_uncompress(out, len, bytes, #bytes) == 0, 'corrupt zlib payload')
