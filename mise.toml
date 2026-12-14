@@ -11,7 +11,7 @@ emmylua_ls = "github:EmmyLuaLs/emmylua-analyzer-rust"
 [tools]
 "aqua:neovim/neovim" = "0.13.0"
 stylua = "2.6.0"
-"github:jrop/nvelope.nvim" = "0.6.1"
+"github:jrop/nvelope.nvim" = "0.6.4"
 
 [tools.emmylua_check]
 version = "0.25.1"
@@ -56,9 +56,17 @@ fmt = "stylua ."
 "fmt:check" = "stylua --check ."
 
 [tasks.lint]
+depends = ["installed"]
 run = "emmylua_check --warnings-as-errors ."
 
+# git ignores the dev dependencies, so a fresh clone needs `nvl install` before
+# the tasks that use them.
+[tasks.installed]
+hide = true
+run = '[ -f lua/img/vendor/test.lua ] || { echo "lua/img/vendor/test.lua is missing: run \`nvl install\`" >&2; exit 1; }'
+
 [tasks."test:version"]
+depends = ["installed"]
 usage = '''
 arg "<version>"
 flag "--coverage"

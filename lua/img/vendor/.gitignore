@@ -1,0 +1,14 @@
+# Written by `nvl install`: the files only dev dependencies vendor.
+/github+com/jrop/args+nvim@32d813a720b4/args.lua
+/github+com/jrop/guard+nvim@cba45337fb1c/guard.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/color.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/coverage.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/dto.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/executor.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/init.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/nvim.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/report.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/suite.lua
+/test.lua

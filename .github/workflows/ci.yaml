@@ -23,4 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      # git ignores the dev dependencies, so CI restores them, and fails if a
+      # tracked file no longer matches the lock.
+      - run: nvl install --frozen
       - run: mise run ci
