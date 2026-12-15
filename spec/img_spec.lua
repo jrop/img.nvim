@@ -288,6 +288,143 @@ describe('img available', function()
   end)
 end)
 
+describe('img virtual', function()
+  it('uploads the source once and places it for Unicode placeholders', function()
+    Terminal.with({ remote = false }, function(term)
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+
+      assert.equal(term.uploads, 1)
+      assert.deep_equal(term.virtual, { [image.id] = { cols = 4, rows = 2 } })
+      image:delete()
+    end)
+  end)
+
+  it('uploads a new source under the same id, and keeps it placed', function()
+    Terminal.with({ remote = false }, function(term)
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+      local id = image.id
+
+      image:update { src = Img.png(png(40, 20, 'next')) }
+
+      assert.equal(image.id, id)
+      assert.equal(term.uploads, 2)
+      assert.equal(term.images[id].data, png(40, 20, 'next'))
+      assert.deep_equal(term.virtual, { [id] = { cols = 4, rows = 2 } })
+      image:delete()
+    end)
+  end)
+
+  it('keeps the image through a screen clear, as kitty and Ghostty do', function()
+    Terminal.with({ remote = false }, function(term)
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+
+      term:write '\027[2J'
+      vim.api.nvim_exec_autocmds('VimResized', {})
+
+      assert.equal(term.uploads, 1)
+      assert.deep_equal(term.virtual, { [image.id] = { cols = 4, rows = 2 } })
+      image:delete()
+    end)
+  end)
+
+  it('places a new size without uploading, and deletes the image', function()
+    Terminal.with({ remote = false }, function(term)
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+
+      image:update { cols = 6 }
+      assert.equal(term.uploads, 1)
+      assert.deep_equal(term.virtual, { [image.id] = { cols = 6, rows = 2 } })
+
+      image:delete()
+      assert.deep_equal({ term.images, term.virtual }, { {}, {} })
+    end)
+  end)
+end)
+
+describe('img keepalive', function()
+  --- The virtual placements a buffer image's upload gets on a terminal.
+  --- @param opts table Terminal.with options.
+  --- @return table<integer, { cols: integer, rows: integer }>
+  local function virtual_after_upload(opts)
+    local virtual = {} --- @type table<integer, { cols: integer, rows: integer }>
+    with_buf({ 'a' }, function()
+      Terminal.with(opts, function(term)
+        local image = Img.buffer { bufnr = 0 }
+        image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
+        virtual = vim.deepcopy(term.virtual)
+        image:delete()
+      end)
+    end)
+    return virtual
+  end
+
+  it(
+    'sends no virtual placement to a terminal not known to show placeholders',
+    function() assert.deep_equal(virtual_after_upload { remote = false }, {}) end
+  )
+
+  it('keeps each upload with a one-cell virtual placement in Ghostty', function()
+    local virtual = virtual_after_upload { remote = false, program = 'ghostty' }
+    local _, keep = next(virtual)
+    assert.equal(vim.tbl_count(virtual), 1)
+    assert.deep_equal(keep, { cols = 1, rows = 1 })
+  end)
+end)
+
+describe('img placeholders', function()
+  -- Neovim reports a terminal's graphics reply through TermResponse from 0.12 on.
+  if vim.fn.has 'nvim-0.12' == 0 then return end
+
+  it('reports a terminal whose feature query answers U=1', function()
+    Terminal.with(
+      { remote = false, reply = 'OK', placeholders = true },
+      function() assert.equal(Img.placeholders(), true) end
+    )
+  end)
+
+  it('reports Ghostty, which does not answer the feature query', function()
+    Terminal.with(
+      { remote = false, reply = 'OK', program = 'ghostty' },
+      function() assert.equal(Img.placeholders(), true) end
+    )
+  end)
+
+  it('rejects a terminal that answers the feature query like any other', function()
+    Terminal.with(
+      { remote = false, reply = 'OK' },
+      function() assert.equal(Img.placeholders(), false) end
+    )
+  end)
+
+  it('rejects a terminal it cannot ask, unless vim.g.img_placeholders says yes', function()
+    local tmux =
+      { remote = false, reply = 'OK', placeholders = true, tmux = Terminal.tmux_pane '%21' }
+    local results = {}
+    local ok, err = pcall(Terminal.with, tmux, function()
+      results[1] = Img.placeholders()
+      vim.g.img_placeholders = true
+      results[2] = Img.placeholders()
+    end)
+    vim.g.img_placeholders = nil
+    if not ok then error(err, 0) end
+    assert.deep_equal(results, { false, true })
+  end)
+
+  it('turns placeholders off with vim.g.img_placeholders, without asking', function()
+    vim.g.img_placeholders = false
+    local ok, err = pcall(
+      Terminal.with,
+      { remote = false, reply = 'OK', placeholders = true },
+      function(term)
+        assert.equal(Img.placeholders(), false)
+        assert.deep_equal(term.writes, {})
+      end
+    )
+    vim.g.img_placeholders = nil
+    if not ok then error(err, 0) end
+  end)
+end)
+
 describe('img cell size', function()
   it("divides the terminal window's pixels by its cells", function()
     local window = { rows = 40, cols = 120, width = 1920, height = 1280 }
@@ -666,16 +803,20 @@ describe('img under floats', function()
     end)
   end)
 
-  it('still paints over floats unless asked not to', function()
+  it('stays under floats unless under_floats is false', function()
     with_buf({}, function()
       Terminal.with({ remote = false }, function(term)
         local win = vim.api.nvim_get_current_win()
         local float = open_float(win, { row = 0, col = 6, width = 4, height = 2 })
         local image = Img.window { win = win }
-        image:update { src = Img.png(png(100, 40)), row = 0, col = 0, width = 10, height = 4 }
 
+        image:update { src = Img.png(png(100, 40)), row = 0, col = 0, width = 10, height = 4 }
+        assert.equal(shown_cells(term), 10 * 4 - 4 * 2)
+
+        image:update { under_floats = false }
         assert.equal(#term:visible(), 1)
         assert.equal(shown_cells(term), 10 * 4)
+
         vim.api.nvim_win_close(float, true)
         image:delete()
       end)

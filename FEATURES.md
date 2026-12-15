@@ -11,8 +11,9 @@
   (consumers: minimap.nvim, the canvas.nvim demos; owner: jrop).
 - A plugin shows an image at a fixed offset on the editor screen, across tab
   switches (consumer: the canvas.nvim smear demo; owner: jrop).
-- An image never paints outside the window it belongs to, and can stay under
-  floating windows (consumers: startup.nvim, minimap.nvim; owner: jrop).
+- An image never paints outside the window it belongs to, and stays under
+  floating windows unless the plugin asks it not to (consumers: startup.nvim,
+  minimap.nvim; owner: jrop).
 - Images stack in a chosen order among themselves and against text (consumers:
   the canvas.nvim demos; owner: jrop).
 
@@ -30,8 +31,16 @@
   jrop).
 - Images come back after a terminal resize clears the screen (Ghostty deletes
   the images it showed when it clears).
+- In a terminal that shows Unicode placeholders, images come back after
+  Neovim clears the whole screen, by `<C-l>`, `:redraw!`, or at startup
+  (Ghostty frees an image's pixels with its placements on a clear: a buffer
+  image never showed on 0.11, where the TUI's startup clear came after the
+  upload, and `<C-l>` on 0.13 sent a clear and no put).
 - An animated image does not flicker between frames (deleting the old frame
   before showing the new one painted a blank frame).
+- On Neovim 0.12 and later, a buffer image moves on the same frame as its text
+  (a pass after the redraw left the image one event-loop turn behind, and a
+  held `<C-e>` left it behind until the keys stopped).
 
 ## Kept on purpose
 

@@ -52,7 +52,8 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
 ## Architecture
 
 - **`lua/img.lua`** — placement facade: `available`, `cell_size`, `png`, `rgba`, `file`,
-  `buffer`, `window`, `editor`, `update`, `delete`. It owns the
+  `buffer`, `window`, `editor`, `update`, `delete`, and `placeholders` and
+  `virtual` for images shown through Unicode placeholder cells the caller writes. It owns the
   slot-to-placement map, uploads a source once per change, and puts on every
   projection.
 - **`lua/img/placement.lua`** — `buffer`, `window`, and `editor` slot resolvers.
@@ -115,8 +116,12 @@ harness, which redraws its screen and has a real event loop driven by RPC.
 Two scheduling details shape those tests:
 
 1. `screenpos` is only valid on an RPC round-trip after the buffer is created.
-2. The pass a redraw schedules runs on the round-trip after the one that moved
-   the text.
+2. The child redraws, and so runs the pass, on the round-trip after the one
+   that moved the text, unless that chunk calls `redraw` itself. The child's
+   terminal stubs `nvim_ui_send` on every version, so the pass runs at the end
+   of the redraw, and again on the next event-loop turn, as it does on 0.12 and
+   later. A child with no UI attached never settles a new float's position, so
+   a spec cannot show that second pass correcting one.
 
 Assertions therefore read state in a chunk distinct from the one that caused
 the move. Every `Nvim:run` closure is `string.dump`'d with no upvalues, so

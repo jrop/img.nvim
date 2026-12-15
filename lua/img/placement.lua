@@ -43,7 +43,7 @@ local M = {}
 --- @field width integer Screen cells.
 --- @field height integer Screen cells.
 --- @field source img.Source The pixels the box shows, which a slot crops.
---- @field under_floats? boolean Leave out the cells floats above the box cover.
+--- @field under_floats boolean Leave out the cells floats above the box cover.
 
 --- @alias img.Placement fun(box: img.Box, screen: img.Screen): table<string|integer, img.Slot[]>
 

@@ -10,7 +10,8 @@ row and column plus a screen-cell box) into kitty graphics placements. For a
 buffer anchor, it finds every window on the current tabpage that shows the
 buffer and paints the box there. It owns the placement-to-window map, and it
 re-projects every image after each redraw, so callers only state the current
-cell and box.
+cell and box. From Neovim 0.12 on, it does so at the end of the redraw itself,
+so an image moves on the same frame as its text.
 
 An image is clipped to the region it may paint in, not hidden. For example, a
 4-row image whose first row scrolls above the window keeps showing its lower 3
@@ -112,7 +113,7 @@ image:update {
   width = 40,
   height = 14,
   zindex = 0,
-  under_floats = false,
+  under_floats = true,
 }
 
 --- Follow an extmark of your own in the image's buffer, in place of row and col.
@@ -153,14 +154,15 @@ already.
 Each copy of `img` numbers its uploads from a random start, so two plugins that
 each vendor `img` do not replace each other's images on the terminal.
 
-`under_floats = true` keeps an image from painting over floating windows, such
-as notifications and completion menus. The terminal cannot do this itself,
+An image does not paint over floating windows, such as notifications and
+completion menus. The terminal cannot do this itself,
 because a float is only more text cells to it, and `zindex` only orders images
 among themselves and against text. So `img` leaves out the cells a float covers
 and shows the rest of the image as several placements, each cropping its own
 part of one upload. A float covers an image when it is stacked above the
 image's window, which for an editor image means every float. Its border and
-winbar count. The option is off by default, so images paint over everything.
+winbar count. `under_floats = false` turns this off, so the image paints over
+every float.
 
 `Img.cell_size()` tells you how many pixels one cell holds, which is what an
 image needs to look sharp. The terminal stretches an image over its box of
@@ -174,7 +176,14 @@ Windows all get 8×16, the most common cell size.
 
 Anything that moves text on screen makes Neovim redraw, such as a scroll, a
 resize, a tab switch, a float, or an edit, so `img` projects every image after
-each redraw. A redraw that moves no image writes nothing to the terminal.
+each redraw. Each pass puts every image again, about 75 bytes per piece, even
+when nothing moved. Neovim's full clears (`<C-l>`, `:redraw!`, startup) fire no
+event, and the terminal drops the images on screen with them, so the next pass
+puts them back. Some terminals (Ghostty) also free the pixels on a clear. Where
+the terminal shows Unicode placeholders (see `Img.placeholders()`), each upload
+also gets a virtual placement that draws nothing, which no clear removes, so the
+pixels stay. Elsewhere, an image can stay missing after a full clear until its
+source changes.
 
 A buffer image always follows an extmark, so it stays with its text as the text
 changes. For example, an image at row 4, column 3 moves to row 6, column 5 when
@@ -192,6 +201,34 @@ edit below it leaves it alone. The extmark comes from one of two places:
 
 Passing `row` or `col` later moves the image to an extmark of its own again,
 and an omitted one keeps its current value.
+
+### Unicode placeholders
+
+A virtual image shows wherever text holds Kitty's Unicode placeholder cells
+for its id. The caller writes those cells, so the terminal moves the image with
+the text and hides it under floats with no work from `img`.
+
+```lua
+if Img.placeholders() then
+  local image = Img.virtual { src = src, cols = 38, rows = 8 }
+  -- Write `rows` lines of `cols` U+10EEEE cells. Give each cell its row and
+  -- column diacritics, and the foreground color image.id % 2^24, plus the
+  -- third diacritic for the id's high byte.
+  image:update { src = next_src } -- same id, so the cells stay valid
+  image:delete()
+end
+```
+
+`img` writes no text, and a virtual image belongs to no buffer or window, so
+only `delete` removes it. The cells need `termguicolors`, because their color
+is the id.
+
+`Img.placeholders()` is true when the terminal says, in its answer to the probe
+`Img.available()` makes, that it shows placeholders (kitty 0.50 and later), and
+in Ghostty, which `$TERM_PROGRAM` names, since it does not say. Where the
+terminal cannot be asked (before Neovim 0.12, inside tmux, Ghostty over SSH), it
+is false. Set `vim.g.img_placeholders = true` there if placeholders show, or
+`false` to turn them off.
 
 ## Examples
 

@@ -28,6 +28,10 @@ local live = {}
 
 local PIN = vim.api.nvim_create_namespace 'img.pin'
 
+--- The placement id of the virtual placement that keeps an upload's pixels. A
+--- visible placement counts up from 1 and never reaches it.
+local KEEPALIVE = 0xFFFFFFFF
+
 -- Images must go with Neovim, but on exit the window and buffer events that
 -- delete them do not fire for every window and buffer. Outside tmux, the
 -- terminal drops them anyway with the alternate screen Neovim leaves. Inside
@@ -54,31 +58,45 @@ local clears = 0
 -- After a terminal resize, Neovim's UI clears the whole screen, and some
 -- terminals (Ghostty) delete the images on screen with it, pixels included. A
 -- put of such an id then shows nothing, and `q=2` hides the error. So treat
--- every upload as gone and send the pixels again. The pass the resize's redraw
--- causes is scheduled, so it runs after this count goes up.
+-- every upload as gone and send the pixels again. The resize's redraw, and the
+-- pass that goes with it, come after this count goes up.
 vim.api.nvim_create_autocmd('VimResized', {
   group = vim.api.nvim_create_augroup('img.resize', {}),
   callback = function() clears = clears + 1 end,
 })
+
+local function project_all()
+  local screen = Placements.screen()
+  for image in pairs(live) do
+    image:_project(screen)
+  end
+end
 
 local pending = false
 
 -- Anything that moves text on screen makes Neovim redraw: a scroll, a resize, a
 -- tab switch, a float, `:wincmd H`, a sign column that opens, an edit that moves
 -- an extmark. So after each redraw, project every image against one snapshot
--- of the screen. The pass waits for the event loop, because the terminal must
--- not be written to in the middle of a redraw, and the redraws before it share
--- it. A pass that changes nothing writes nothing, and it causes no redraw.
+-- of the screen. A pass puts every piece again, about 75 bytes each, so a full
+-- clear cannot leave one missing, and it causes no redraw.
+--
+-- The pass waits for the event loop, so the redraws before it share it, and
+-- the redraw has settled its geometry: Neovim positions a float it just opened
+-- only after the redraw's last callback, and reads it one row off until then.
+-- Older versions also write to the terminal directly, and a write in the middle
+-- of a redraw can split Neovim's own output.
+--
+-- From 0.12 on, the writes go out in order with the redraw's text, so the pass
+-- also runs at the end of the redraw itself. A scrolled image then moves on the
+-- same frame as its text, and the later pass corrects a new float's cut.
 vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout', {
   on_end = function()
+    if vim.api.nvim_ui_send then project_all() end
     if pending then return end
     pending = true
     vim.schedule(function()
       pending = false
-      local screen = Placements.screen()
-      for image in pairs(live) do
-        image:_project(screen)
-      end
+      project_all()
     end)
   end,
 })
@@ -112,7 +130,8 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 --- @field height? integer Box height, in screen cells.
 --- @field zindex? integer Stacking order among images.
 --- @field under_floats? boolean Leave out the cells that floating windows above
---- the image's window cover, so the image never paints over them. Off unless set.
+--- the image's window cover, so the image never paints over them. On unless set
+--- to false.
 
 --- @class img.Image
 --- @field private placement img.Placement
@@ -124,10 +143,10 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 --- @field private width? integer
 --- @field private height? integer
 --- @field private zindex integer
---- @field private under_floats? boolean
+--- @field private under_floats boolean
 --- @field private source? img.Source
 --- @field private upload? { id: integer, source: img.Source, clears: integer } The terminal's copy of a source, and the screen clears it has seen.
---- @field private placements table<string, { id: integer, slot?: img.Slot, zindex?: integer }> Slot key -> placement id, and what it last showed.
+--- @field private placements table<string, integer> Slot key -> placement id.
 --- @field private next_placement integer
 --- @field private alive boolean
 --- @field private buffer_autocmd_id? integer
@@ -162,6 +181,30 @@ end
 
 M._warned = false
 
+--- Whether the terminal is known to show Unicode placeholders, from what is
+--- known already, without asking it.
+--- @return boolean
+local function shows_placeholders()
+  if vim.g.img_placeholders ~= nil then return vim.g.img_placeholders == true end
+  return vim.env.TERM_PROGRAM == 'ghostty' or Kitty._placeholders == true
+end
+
+--- Whether the terminal shows Unicode placeholders, for `img.virtual`. Kitty says
+--- so in its answer to the probe `available` makes, and Ghostty is known by
+--- `$TERM_PROGRAM`, since it does not say.
+---
+--- Elsewhere, and where the terminal cannot be asked (before Neovim 0.12, inside
+--- tmux, Ghostty over SSH), this is false. `vim.g.img_placeholders` overrides it
+--- in either direction; a wrong `true` shows private-use glyphs, not an image.
+--- @return boolean
+function M.placeholders()
+  if vim.g.img_placeholders == nil then
+    if vim.g.img == false then return false end
+    Kitty.supported()
+  end
+  return shows_placeholders()
+end
+
 --- The size of one terminal cell, in pixels. An image of `cols * w` by
 --- `rows * h` pixels fills a box of `cols` by `rows` cells exactly, so the
 --- terminal shows it without scaling.
@@ -193,6 +236,7 @@ local function new(placement, bufnr, win)
     bufnr = bufnr,
     win = win,
     zindex = 0,
+    under_floats = true,
     placements = {},
     next_placement = 0,
     alive = true,
@@ -303,27 +347,30 @@ function Image:_project(screen)
     current = { id = Kitty.new_id(), source = self.source, clears = clears }
     self.upload = current
     Kitty.transmit(current.id, current.source)
+    -- A full clear drops the visible placements, and the terminal then frees an
+    -- image left with none, pixels included. It never drops a virtual one, so
+    -- one that draws nothing keeps the pixels, for the next pass to put again.
+    -- A terminal without placeholders would draw it at the cursor instead.
+    if shows_placeholders() then Kitty.place_virtual(current.id, KEEPALIVE, 1, 1) end
     -- The old placements belong to the replaced image and go with it below.
     self.placements = {}
   end
 
+  -- Every slot is put again, even one that did not move: Neovim's full clears
+  -- (<C-l>, :redraw!, startup) fire no event, and the terminal drops the
+  -- visible placements with them.
   for key, slot in pairs(slots) do
-    local shown = self.placements[key]
-    if not shown then
+    if not self.placements[key] then
       self.next_placement = self.next_placement + 1
-      shown = { id = self.next_placement }
-      self.placements[key] = shown
+      self.placements[key] = self.next_placement
     end
-    if shown.zindex ~= self.zindex or not vim.deep_equal(shown.slot, slot) then
-      Kitty.put(current.id, shown.id, slot, self.zindex)
-      shown.slot, shown.zindex = slot, self.zindex
-    end
+    Kitty.put(current.id, self.placements[key], slot, self.zindex)
   end
 
   -- Slots that closed, stopped showing the buffer, or moved off-grid.
-  for key, shown in pairs(self.placements) do
+  for key, placement in pairs(self.placements) do
     if not slots[key] then
-      Kitty.delete_placement(current.id, shown.id)
+      Kitty.delete_placement(current.id, placement)
       self.placements[key] = nil
     end
   end
@@ -407,8 +454,8 @@ end
 --- Remove every placement and keep the uploaded image for later puts.
 --- @param id integer The uploaded image.
 function Image:_remove_placements(id)
-  for key, shown in pairs(self.placements) do
-    Kitty.delete_placement(id, shown.id)
+  for key, placement in pairs(self.placements) do
+    Kitty.delete_placement(id, placement)
     self.placements[key] = nil
   end
 end
@@ -460,5 +507,49 @@ function Image:_detach()
     self.window_autocmd_id = nil
   end
 end
+
+--------------------------------------------------------------------------------
+-- Virtual images
+--------------------------------------------------------------------------------
+
+--- @class img.VirtualOpts
+--- @field src img.Source
+--- @field cols integer
+--- @field rows integer
+
+--- An image the terminal shows in the Unicode placeholder cells that name its
+--- id. The caller writes those cells, so the terminal moves the image with them
+--- and no pass after a redraw is needed. Nothing ties the image to a buffer or a
+--- window, so only `delete` removes it.
+--- @class img.Virtual
+--- @field id integer The id the placeholder cells encode.
+--- @field private cols integer
+--- @field private rows integer
+local Virtual = {}
+Virtual.__index = Virtual
+
+--- Upload `src` and place it for the placeholder cells, in a box of `cols` by
+--- `rows` cells.
+--- @param opts img.VirtualOpts
+--- @return img.Virtual
+function M.virtual(opts)
+  local self = setmetatable({ id = Kitty.new_id(), cols = opts.cols, rows = opts.rows }, Virtual)
+  Kitty.transmit(self.id, opts.src)
+  Kitty.place_virtual(self.id, 1, self.cols, self.rows)
+  return self
+end
+
+--- Merge the provided fields. New pixels go up under the same id, so the
+--- caller's placeholder cells stay valid. The terminal drops an image's
+--- placements with its old pixels, so every update places it again.
+--- @param opts { src?: img.Source, cols?: integer, rows?: integer }
+function Virtual:update(opts)
+  if opts.src then Kitty.transmit(self.id, opts.src) end
+  self.cols, self.rows = opts.cols or self.cols, opts.rows or self.rows
+  Kitty.place_virtual(self.id, 1, self.cols, self.rows)
+end
+
+--- Remove the image and the terminal's copy of its pixels.
+function Virtual:delete() Kitty.delete(self.id) end
 
 return M

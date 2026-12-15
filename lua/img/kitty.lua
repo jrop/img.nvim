@@ -220,6 +220,11 @@ M._reads_files = nil
 --- @type boolean?
 M._supported = nil
 
+--- Whether the terminal's answer to the feature query named Unicode
+--- placeholders, once asked.
+--- @type boolean?
+M._placeholders = nil
+
 --- Whether the terminal runs on this machine, i.e. not over SSH, where it
 --- cannot see our files.
 --- @return boolean
@@ -285,6 +290,17 @@ function M.put(id, placement, slot, zindex)
   write(('\0277\027[%d;%dH%s\0278'):format(row, col, apc(control)))
 end
 
+--- Show an image wherever Unicode placeholder cells name its id, fitted to a box
+--- of `cols` by `rows` cells. Placing again under the same placement id replaces
+--- it.
+--- @param id integer
+--- @param placement integer
+--- @param cols integer
+--- @param rows integer
+function M.place_virtual(id, placement, cols, rows)
+  write(apc { a = 'p', U = 1, i = id, p = placement, c = cols, r = rows, q = 2 })
+end
+
 --- Remove one placement and keep the image for later puts.
 --- @param id integer
 --- @param placement integer
@@ -296,8 +312,9 @@ end
 --- @param id integer
 function M.delete(id) write(apc { a = 'd', d = 'I', i = id, q = 2 }) end
 
---- Whether the terminal answers the graphics query with OK, and, as
---- `_reads_files`, whether it also reads pixels from a file. The first call
+--- Whether the terminal answers the graphics query with OK. As `_reads_files`,
+--- also whether it reads pixels from a file, and as `_placeholders`, whether it
+--- shows Unicode placeholders. The first call
 --- blocks until the reply arrives or a second passes, since a terminal
 --- without the protocol never replies, and later calls reuse its answer.
 ---
@@ -310,13 +327,15 @@ function M.supported()
     return M._supported --[[@as boolean]]
   end
 
-  local file_id, bytes_id = M.new_id(), M.new_id()
+  local file_id, feature_id, bytes_id = M.new_id(), M.new_id(), M.new_id()
   local replies = {} --- @type table<number, string>
+  local feature_keys = ''
   local autocmd = vim.api.nvim_create_autocmd('TermResponse', {
     callback = function(ev)
       -- Neovim strips the reply's closing ESC \, so the status runs to the end.
       local keys, reply = ev.data.sequence:match '^\027_G([^;]*);([^\027]*)'
       local id = keys and tonumber(keys:match 'i=(%d+)')
+      if id == feature_id then feature_keys = keys end
       if id ~= file_id and id ~= bytes_id then return end
       replies[id] = reply
       return id == bytes_id
@@ -325,14 +344,18 @@ function M.supported()
   -- The protocol's own probe: a one-pixel RGB upload that is checked, not
   -- stored, once through a file and once as base64. A terminal answers in
   -- order, so a file query still unanswered when the base64 one is answered
-  -- never will be, and waiting for the second is enough.
+  -- never will be, and waiting for the second is enough. The feature query
+  -- between them is answered with U=1 only by a terminal that shows Unicode
+  -- placeholders and says so (kitty 0.50 and later).
   local through_file = vim.base64.encode(temp_file '\0\0\0')
   write(apc({ a = 'q', i = file_id, s = 1, v = 1, f = 24, t = 't' }, through_file))
+  write(apc { a = 'q', i = feature_id, e = 'T', U = 1 })
   write(apc({ a = 'q', i = bytes_id, s = 1, v = 1, f = 24, t = 'd' }, 'AAAA'))
   vim.wait(1000, function() return replies[bytes_id] ~= nil end, 10)
   pcall(vim.api.nvim_del_autocmd, autocmd)
   M._reads_files = replies[file_id] == 'OK'
   M._supported = replies[bytes_id] == 'OK'
+  M._placeholders = M._supported and vim.list_contains(vim.split(feature_keys, ','), 'U=1')
   return M._supported
 end
 

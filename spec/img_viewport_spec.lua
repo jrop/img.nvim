@@ -12,8 +12,8 @@
 --- runner does not. The child also gives real window geometry for `screenpos`.
 ---
 --- Two child-scheduling details shape these tests: `screenpos` is only valid on
---- an RPC round-trip after the buffer is created, and the pass a redraw
---- schedules runs on the round-trip after the one that moved the text. Each
+--- an RPC round-trip after the buffer is created, and the child redraws, which
+--- runs the pass, on the round-trip after the one that moved the text. Each
 --- assertion therefore reads state in a chunk distinct from the one that caused
 --- the move. Each
 --- `run` closure is `string.dump`'d with no upvalues, so shared state
@@ -38,6 +38,7 @@ describe('img viewport projection', function()
       vim.api.nvim_ui_send = function(s) _G.term:write(s) end
       vim.env.SSH_CONNECTION, vim.env.SSH_TTY = nil, nil
       vim.env.TMUX, vim.env.TMUX_PANE = nil, nil
+      vim.env.TERM_PROGRAM = nil
       -- A 40x20 PNG header, which is all img reads from a PNG.
       _G.PNG = '\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\40\0\0\0\20'
     end, vim.fn.getcwd() .. '/spec/terminal.lua')
@@ -137,6 +138,44 @@ describe('img viewport projection', function()
       { screen_row(2), 1, 10, 10 }
     )
     assert.equal(uploads(), 1, 'a scroll only moves the placement')
+  end)
+
+  it('moves the image in the same redraw that scrolls its text', function()
+    make_buffer()
+    create_image(3, 2, 2, 0)
+
+    local row = nv:run(function()
+      vim.cmd 'execute "normal! \\<C-e>" | redraw'
+      return _G.term:visible()[1].row
+    end)
+    assert.equal(row, screen_row(3))
+  end)
+
+  -- Neovim settles some geometry only after the redraw's last callback, e.g. a
+  -- float it just opened reads one row off until then. Moving the caller's
+  -- extmark through the API stands in for that here, since it redraws nothing.
+  it('projects again after the redraw, for geometry that settles after it', function()
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.ns = vim.api.nvim_create_namespace 'late'
+      vim.api.nvim_buf_set_extmark(_G.buf, _G.ns, 2, 0, { id = 1 })
+      _G.image = Img.buffer { bufnr = _G.buf }
+      _G.image:update {
+        src = Img.png(_G.PNG),
+        extmark = { ns = _G.ns, id = 1 },
+        width = 3,
+        height = 2,
+      }
+    end)
+
+    nv:run(function()
+      vim.cmd 'redraw!'
+      vim.api.nvim_buf_set_extmark(_G.buf, _G.ns, 4, 0, { id = 1 })
+    end)
+    nv:drain()
+
+    assert.equal(visible()[1].row, screen_row(5))
   end)
 
   it(
@@ -510,9 +549,7 @@ describe('img viewport projection', function()
     end)
     assert.equal(uploads(), 1)
     if clear then nv:run(function() _G.term:write '\027[2J' end) end
-    nv:run(function()
-      vim.o.lines, vim.o.columns = 18, 50
-    end)
+    nv:run(function() vim.o.lines = 18 end)
     nv:drain()
   end
 
@@ -540,29 +577,39 @@ describe('img viewport projection', function()
     assert.deep_equal(nv:run(function() return _G.term.images end), {})
   end)
 
-  it('writes nothing to the terminal on a redraw that moves no image', function()
+  -- Neovim's full clears (<C-l>, :redraw!, startup) fire no event, and the
+  -- terminal drops the visible placements with them. So every pass puts again.
+  it('keeps its pixels through a full clear, where the terminal shows placeholders', function()
+    make_buffer()
+    nv:run(function() vim.g.img_placeholders = true end)
+    create_image(3, 2, 4, 0)
+    nv:drain()
+
+    nv:run(function()
+      _G.term:write '\027[2J'
+      vim.cmd 'redraw!'
+    end)
+    nv:drain()
+
+    local shown = nv:run(function() return _G.term:visible() end)
+    assert.equal(#shown, 1)
+    assert.equal(shown[1].data, nv:run(function() return _G.PNG end))
+    assert.equal(uploads(), 1)
+  end)
+
+  it('puts the image again on a redraw that moves nothing', function()
     make_buffer()
     create_image(3, 2, 4, 0)
     nv:drain()
-    local function writes_after(f)
-      nv:run(function()
-        _G.writes = 0
-        local write = _G.term.write
-        _G.term.write = function(term, s)
-          _G.writes = _G.writes + 1
-          return write(term, s)
-        end
-      end)
-      nv:run(f)
-      nv:drain()
-      return nv:run(function()
-        _G.term.write = nil
-        return _G.writes
-      end)
-    end
 
-    assert.equal(writes_after(function() vim.cmd 'redraw!' end), 0)
-    assert.equal(writes_after(function() vim.cmd 'normal! \5' end), 1)
+    nv:run(function()
+      _G.term.placements = {}
+      vim.cmd 'redraw!'
+    end)
+    nv:drain()
+
+    assert.equal(#visible(), 1)
+    assert.equal(uploads(), 1)
   end)
 
   it('deletes the image when the buffer is wiped', function()

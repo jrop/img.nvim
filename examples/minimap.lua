@@ -229,8 +229,6 @@ local function draw()
     col = math.max(0, text_width - MAP_COLS),
     width = math.min(MAP_COLS, text_width),
     height = info.height,
-    -- Notifications and other floats stay readable on top of the map.
-    under_floats = true,
   }
 end
 

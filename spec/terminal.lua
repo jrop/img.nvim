@@ -75,10 +75,12 @@ end
 --- @class spec.Terminal
 --- @field images table<integer, spec.TerminalImage>
 --- @field placements table<string, spec.TerminalPlacement> Keyed by "image:placement".
+--- @field virtual table<integer, { cols: integer, rows: integer }> Virtual placements for Unicode placeholders, by image.
 --- @field writes string[] Every write, in order.
 --- @field uploads integer Completed uploads, counting re-uploads of the same pixels.
 --- @field reply? string What the terminal answers a query with; nil stays silent.
 --- @field files boolean Whether it reads pixels from files; without, it ignores uploads and queries that name one.
+--- @field placeholders boolean Whether it answers a feature query for Unicode placeholders, as kitty 0.50 does; without, it answers that query like any other, as Ghostty does.
 --- @field tmux? spec.Tmux Set when Neovim runs inside tmux.
 --- @field pending? { keys: table<string, string>, payload: string[] } A chunked upload in progress.
 local Terminal = {}
@@ -90,11 +92,13 @@ function Terminal.new(reply)
   return setmetatable({
     images = {},
     placements = {},
+    virtual = {},
     writes = {},
     uploads = 0,
     pending = nil,
     reply = reply,
     files = true,
+    placeholders = false,
   }, Terminal)
 end
 
@@ -150,7 +154,10 @@ function Terminal:_transmit(keys, payload)
     image.data = read(decoded)
     if image.medium == 't' then os.remove(decoded) end
   end
-  self.images[tonumber(first.i)] = image
+  -- New pixels under an id replace the image, and kitty drops its placements.
+  local id = int(first.i)
+  if self.images[id] then self:_delete { d = 'I', i = first.i } end
+  self.images[id] = image
   self.uploads = self.uploads + 1
 end
 
@@ -160,6 +167,10 @@ function Terminal:_put(keys, cursor)
   local id = int(keys.i)
   -- A real terminal ignores such a put, which would hide an ordering bug.
   if not self.images[id] then error('put for image ' .. keys.i .. ' that was never uploaded') end
+  if keys.U == '1' then
+    self.virtual[id] = { cols = int(keys.c), rows = int(keys.r) }
+    return
+  end
   self.placements[keys.i .. ':' .. keys.p] = {
     image = id,
     row = cursor.row,
@@ -179,6 +190,7 @@ function Terminal:_delete(keys)
   local id = keys.i
   if keys.d == 'I' then
     self.images[tonumber(id)] = nil
+    self.virtual[tonumber(id)] = nil
     for key in pairs(self.placements) do
       if vim.startswith(key, id .. ':') then self.placements[key] = nil end
     end
@@ -188,12 +200,14 @@ function Terminal:_delete(keys)
   self.placements[id .. ':' .. keys.p] = nil
 end
 
---- Clear the screen the way Ghostty does: every image with a placement goes with
---- its placements, pixels included, so a later put of its id finds nothing.
---- Images without a placement survive.
+--- Clear the screen the way Ghostty does: every visible placement goes, and an
+--- image left with no placement goes with it, pixels included, so a later put of
+--- its id finds nothing. Kitty and Ghostty both leave virtual placements out of
+--- every clear, so an image with one keeps its pixels. Images without a
+--- placement survive.
 function Terminal:_clear()
   for _, placement in pairs(self.placements) do
-    self.images[placement.image] = nil
+    if not self.virtual[placement.image] then self.images[placement.image] = nil end
   end
   self.placements = {}
 end
@@ -291,7 +305,8 @@ function Terminal:write(s)
       -- Neovim reports a terminal's reply through TermResponse, after the write
       -- returns, and strips the reply's closing ESC \ first. tmux keeps the
       -- reply to itself, even for a query it passed through.
-      local sequence = ('\027_Gi=%s;%s'):format(keys.i, self.reply)
+      local features = self.placeholders and keys.e == 'T' and keys.U == '1' and ',e=T,U=1' or ''
+      local sequence = ('\027_Gi=%s%s;%s'):format(keys.i, features, self.reply)
       vim.schedule(
         function() vim.api.nvim_exec_autocmds('TermResponse', { data = { sequence = sequence } }) end
       )
@@ -326,18 +341,21 @@ end
 --- `tmux` puts Neovim inside a tmux pane whose CLI answers from that table;
 --- without it, `$TMUX` is cleared, so a suite run from tmux still talks to the
 --- terminal directly.
---- @param opts { remote: boolean, reply?: string, files?: boolean, tmux?: spec.Tmux, window?: img.tty.Window }
+--- `program` is `$TERM_PROGRAM`, cleared without it, so a suite run from Ghostty
+--- does not count as Ghostty.
+--- @param opts { remote: boolean, reply?: string, files?: boolean, placeholders?: boolean, program?: string, tmux?: spec.Tmux, window?: img.tty.Window }
 --- @param f fun(term: spec.Terminal)
 function Terminal.with(opts, f)
   local term = Terminal.new(opts.reply)
   term.tmux = opts.tmux
   term.files = opts.files ~= false
+  term.placeholders = opts.placeholders == true
   local saved_send, saved_system = vim.api.nvim_ui_send, vim.system
   local saved_window = Tty._window
-  Kitty._reads_files, Kitty._supported = nil, nil
+  Kitty._reads_files, Kitty._supported, Kitty._placeholders = nil, nil, nil
   require('img')._warned = false
   Tty._window = function() return opts.window end
-  local env_keys = { 'SSH_CONNECTION', 'SSH_TTY', 'TMUX', 'TMUX_PANE' }
+  local env_keys = { 'SSH_CONNECTION', 'SSH_TTY', 'TMUX', 'TMUX_PANE', 'TERM_PROGRAM' }
   local saved_env = {}
   for _, key in ipairs(env_keys) do
     saved_env[key] = vim.env[key]
@@ -348,6 +366,7 @@ function Terminal.with(opts, f)
   vim.env.SSH_TTY = nil
   vim.env.TMUX = opts.tmux and '/tmp/tmux-501/default,1234,0' or nil
   vim.env.TMUX_PANE = opts.tmux and opts.tmux.pane or nil
+  vim.env.TERM_PROGRAM = opts.program
   if opts.tmux then
     local tmux = opts.tmux
     vim.system = function(cmd)
