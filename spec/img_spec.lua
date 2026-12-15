@@ -1247,6 +1247,7 @@ describe('img on a kitty terminal', function()
           saved[name], package.loaded[name] = value, nil
         end
       end
+      --- @diagnostic disable-next-line: duplicate-require
       local copy = require 'img'
       for name in pairs(package.loaded) do
         if name == 'img' or name:match '^img%.' then package.loaded[name] = nil end
