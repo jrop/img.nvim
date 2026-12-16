@@ -16,6 +16,9 @@
   minimap.nvim; owner: jrop).
 - Images stack in a chosen order among themselves and against text (consumers:
   the canvas.nvim demos; owner: jrop).
+- In a terminal that shows Unicode placeholders, a plugin shows an image in
+  text it puts in the buffer, so the terminal moves the image with the text
+  and hides it under floats.
 
 ## Sources
 
@@ -37,7 +40,8 @@
   image never showed on 0.11, where the TUI's startup clear came after the
   upload, and `<C-l>` on 0.13 sent a clear and no put).
 - An animated image does not flicker between frames (deleting the old frame
-  before showing the new one painted a blank frame).
+  before showing the new one painted a blank frame, and new pixels under a
+  virtual image's old id blanked on every refresh).
 - On Neovim 0.12 and later, a buffer image moves on the same frame as its text
   (a pass after the redraw left the image one event-loop turn behind, and a
   held `<C-e>` left it behind until the keys stopped).

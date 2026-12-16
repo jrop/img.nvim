@@ -7,6 +7,7 @@
 --- Host-side img tests.
 
 local Img = require 'img'
+local Kitty = require 'img.kitty'
 local Terminal = dofile 'spec/terminal.lua'
 local Test = require 'img.vendor.test'
 local describe, it = Test.describe, Test.it
@@ -299,17 +300,18 @@ describe('img virtual', function()
     end)
   end)
 
-  it('uploads a new source under the same id, and keeps it placed', function()
+  it('uploads new pixels under a new id, and keeps the old image until a redraw', function()
     Terminal.with({ remote = false }, function(term)
       local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
-      local id = image.id
+      local old = image.id
 
       image:update { src = Img.png(png(40, 20, 'next')) }
 
-      assert.equal(image.id, id)
-      assert.equal(term.uploads, 2)
-      assert.equal(term.images[id].data, png(40, 20, 'next'))
-      assert.deep_equal(term.virtual, { [id] = { cols = 4, rows = 2 } })
+      assert.equal(image.id ~= old, true)
+      assert.equal(image.fg, image.id % 2 ^ 24)
+      assert.equal(term.images[image.id].data, png(40, 20, 'next'))
+      assert.equal(term.images[old] ~= nil, true)
+      assert.deep_equal(term.virtual[image.id], { cols = 4, rows = 2 })
       image:delete()
     end)
   end)
@@ -337,6 +339,68 @@ describe('img virtual', function()
 
       image:delete()
       assert.deep_equal({ term.images, term.virtual }, { {}, {} })
+    end)
+  end)
+
+  it('sends nothing for an update with the same pixels and box', function()
+    Terminal.with({ remote = false }, function(term)
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+      local writes = #term.writes
+
+      image:update { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+
+      assert.equal(#term.writes, writes)
+      image:delete()
+    end)
+  end)
+
+  --- Run `f` with the next image id stubbed to `id`.
+  --- @param id integer
+  --- @param f fun()
+  local function with_id(id, f)
+    local new_id = Kitty.new_id
+    Kitty.new_id = function() return id end
+    local ok, err = pcall(f)
+    Kitty.new_id = new_id
+    if not ok then error(err, 0) end
+  end
+
+  it('names its id and each cell position in its placeholder lines', function()
+    Terminal.with({ remote = false }, function()
+      with_id(2 * 2 ^ 24 + 42, function()
+        local image = Img.virtual { src = Img.png(png(40, 20)), cols = 2, rows = 2 }
+        local p = vim.fn.nr2char(0x10EEEE)
+        local d0, d1, d2 = vim.fn.nr2char(0x0305), vim.fn.nr2char(0x030D), vim.fn.nr2char(0x030E)
+
+        assert.equal(image.fg, 42)
+        assert.deep_equal(image:lines(), {
+          p .. d0 .. d0 .. d2 .. p .. d0 .. d1 .. d2,
+          p .. d1 .. d0 .. d2 .. p .. d1 .. d1 .. d2,
+        })
+        image:delete()
+      end)
+    end)
+  end)
+
+  it('encodes up to VIRTUAL_MAX cells a side, and refuses a larger box', function()
+    Terminal.with({ remote = false }, function()
+      with_id(42, function()
+        local max = Img.VIRTUAL_MAX
+        local image = Img.virtual { src = Img.png(png(40, 20)), cols = max, rows = 1 }
+        local last = vim.fn.nr2char(0x10EEEE)
+          .. vim.fn.nr2char(0x0305)
+          .. vim.fn.nr2char(0x1D244)
+          .. vim.fn.nr2char(0x0305)
+
+        assert.equal(max, 297)
+        assert.equal(vim.endswith(image:lines()[1], last), true)
+        assert.equal(pcall(image.update, image, { rows = max + 1 }), false)
+        image:delete()
+        assert.equal(
+          pcall(Img.virtual, { src = Img.png(png(40, 20)), cols = max + 1, rows = 1 }),
+          false
+        )
+      end)
     end)
   end)
 end)

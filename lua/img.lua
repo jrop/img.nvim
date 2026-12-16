@@ -65,11 +65,20 @@ vim.api.nvim_create_autocmd('VimResized', {
   callback = function() clears = clears + 1 end,
 })
 
-local function project_all()
+--- Virtual images replaced by new pixels, which the caller's text named until
+--- the update. Each goes after the next redraw, which draws the new text.
+--- @type integer[]
+local replaced_virtual = {}
+
+local function after_redraw()
   local screen = Placements.screen()
   for image in pairs(live) do
     image:_project(screen)
   end
+  for _, id in ipairs(replaced_virtual) do
+    Kitty.delete(id)
+  end
+  replaced_virtual = {}
 end
 
 local pending = false
@@ -91,12 +100,12 @@ local pending = false
 -- same frame as its text, and the later pass corrects a new float's cut.
 vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout', {
   on_end = function()
-    if vim.api.nvim_ui_send then project_all() end
+    if vim.api.nvim_ui_send then after_redraw() end
     if pending then return end
     pending = true
     vim.schedule(function()
       pending = false
-      project_all()
+      after_redraw()
     end)
   end,
 })
@@ -517,37 +526,83 @@ end
 --- @field cols integer
 --- @field rows integer
 
+--- The most cells a virtual image spans in either direction.
+M.VIRTUAL_MAX = Kitty.VIRTUAL_MAX
+
 --- An image the terminal shows in the Unicode placeholder cells that name its
---- id. The caller writes those cells, so the terminal moves the image with them
---- and no pass after a redraw is needed. Nothing ties the image to a buffer or a
---- window, so only `delete` removes it.
+--- id. The caller writes `lines()` in cells whose foreground color is `fg`, so
+--- the terminal moves the image with them and no pass after a redraw is needed.
+--- New pixels change `id` and `fg`, so the caller writes the text again after
+--- each update. Nothing ties the image to a buffer or a window, so only
+--- `delete` removes it.
 --- @class img.Virtual
 --- @field id integer The id the placeholder cells encode.
+--- @field fg integer The cells' foreground color, as a 24-bit RGB number.
+--- @field private source img.Source
 --- @field private cols integer
 --- @field private rows integer
 local Virtual = {}
 Virtual.__index = Virtual
 
+--- @param cols integer
+--- @param rows integer
+local function check_box(cols, rows)
+  if cols > M.VIRTUAL_MAX or rows > M.VIRTUAL_MAX then
+    error(
+      ('img: a virtual image spans at most %d cells a side, not %dx%d'):format(
+        M.VIRTUAL_MAX,
+        cols,
+        rows
+      )
+    )
+  end
+end
+
 --- Upload `src` and place it for the placeholder cells, in a box of `cols` by
---- `rows` cells.
+--- `rows` cells, at most `VIRTUAL_MAX` a side.
 --- @param opts img.VirtualOpts
 --- @return img.Virtual
 function M.virtual(opts)
-  local self = setmetatable({ id = Kitty.new_id(), cols = opts.cols, rows = opts.rows }, Virtual)
-  Kitty.transmit(self.id, opts.src)
+  check_box(opts.cols, opts.rows)
+  local id = Kitty.new_id()
+  local self = setmetatable(
+    { id = id, fg = id % 2 ^ 24, source = opts.src, cols = opts.cols, rows = opts.rows },
+    Virtual
+  )
+  Kitty.transmit(self.id, self.source)
   Kitty.place_virtual(self.id, 1, self.cols, self.rows)
   return self
 end
 
---- Merge the provided fields. New pixels go up under the same id, so the
---- caller's placeholder cells stay valid. The terminal drops an image's
---- placements with its old pixels, so every update places it again.
+--- Merge the provided fields, and send only what changed.
+---
+--- New pixels go up under a new id, and the old image stays until the next
+--- redraw, so the caller must write the new `lines()` in the new `fg` before
+--- it yields. Pixels sent under the old id would drop its placement, and the
+--- terminal could paint a frame of empty cells before the place that follows,
+--- which reads as a flicker on every animated frame.
 --- @param opts { src?: img.Source, cols?: integer, rows?: integer }
 function Virtual:update(opts)
-  if opts.src then Kitty.transmit(self.id, opts.src) end
-  self.cols, self.rows = opts.cols or self.cols, opts.rows or self.rows
+  local cols, rows = opts.cols or self.cols, opts.rows or self.rows
+  check_box(cols, rows)
+  local src = opts.src
+  if src and Source.same(src, self.source) then src = nil end
+  if not src and cols == self.cols and rows == self.rows then return end
+  if src then
+    table.insert(replaced_virtual, self.id)
+    self.id = Kitty.new_id()
+    self.fg = self.id % 2 ^ 24
+    self.source = src
+    Kitty.transmit(self.id, src)
+  end
+  self.cols, self.rows = cols, rows
   Kitty.place_virtual(self.id, 1, self.cols, self.rows)
 end
+
+--- The placeholder text for the current box: one string of `cols` cells for
+--- each of its `rows` rows.
+--- @return string[]
+function Virtual:lines() return Kitty.placeholder_lines(self.id, self.cols, self.rows) end
 
 --- Remove the image and the terminal's copy of its pixels.
 function Virtual:delete() Kitty.delete(self.id) end

@@ -205,23 +205,37 @@ and an omitted one keeps its current value.
 ### Unicode placeholders
 
 A virtual image shows wherever text holds Kitty's Unicode placeholder cells
-for its id. The caller writes those cells, so the terminal moves the image with
-the text and hides it under floats with no work from `img`.
+for its id. The caller puts that text in the buffer, so the terminal moves the
+image with the text and hides it under floats with no work from `img`.
 
 ```lua
 if Img.placeholders() then
   local image = Img.virtual { src = src, cols = 38, rows = 8 }
-  -- Write `rows` lines of `cols` U+10EEEE cells. Give each cell its row and
-  -- column diacritics, and the foreground color image.id % 2^24, plus the
-  -- third diacritic for the id's high byte.
-  image:update { src = next_src } -- same id, so the cells stay valid
+  vim.api.nvim_set_hl(0, 'MyImage', { fg = image.fg })
+  for row, line in ipairs(image:lines()) do
+    -- Show `line` at `row`, e.g. as overlay virtual text with hl 'MyImage'.
+  end
+  image:update { src = next_src }
+  -- New pixels change image.id and image.fg: set the color and write the
+  -- lines again before yielding to the event loop.
   image:delete()
 end
 ```
 
+`image:lines()` returns one string per row of the box. Each cell carries the
+image id and the cell's position, and the text's foreground color must be
+`image.fg`. The cells need `termguicolors`, because the color is part of the
+id, and single-width cells, so `ambiwidth=double` breaks the image. A box spans
+at most `Img.VIRTUAL_MAX` (297) cells a side, and a larger one is an error.
+
+`update` sends only what changed. New pixels go up under a new id, so they
+change `image.fg` and `image:lines()`, and a new size changes `lines()`. After
+an update, write the text again in the same event-loop turn. The old image
+stays until the next redraw, which draws the new text, so an animated image
+does not flicker.
+
 `img` writes no text, and a virtual image belongs to no buffer or window, so
-only `delete` removes it. The cells need `termguicolors`, because their color
-is the id.
+only `delete` removes it.
 
 `Img.placeholders()` is true when the terminal says, in its answer to the probe
 `Img.available()` makes, that it shows placeholders (kitty 0.50 and later), and

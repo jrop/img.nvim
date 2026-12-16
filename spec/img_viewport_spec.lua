@@ -597,6 +597,27 @@ describe('img viewport projection', function()
     assert.equal(uploads(), 1)
   end)
 
+  -- The caller shows the new id's text in the same tick as the update, so the
+  -- redraw after it draws that text, and the old image can go after it.
+  it('deletes the replaced virtual image after the redraw that follows new pixels', function()
+    make_buffer()
+    nv:run(function()
+      local Img = require 'img'
+      _G.image = Img.virtual { src = Img.png(_G.PNG), cols = 4, rows = 2 }
+    end)
+    nv:drain()
+
+    nv:run(function()
+      local Img = require 'img'
+      _G.image:update { src = Img.png(_G.PNG .. 'next') }
+      vim.api.nvim_buf_set_lines(_G.buf, 0, 1, false, { 'new text' })
+    end)
+    nv:drain()
+
+    local ids = nv:run(function() return vim.tbl_keys(_G.term.images) end)
+    assert.deep_equal(ids, { nv:run(function() return _G.image.id end) })
+  end)
+
   it('puts the image again on a redraw that moves nothing', function()
     make_buffer()
     create_image(3, 2, 4, 0)
