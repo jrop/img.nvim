@@ -1,4 +1,5 @@
-# Written by `nvl install`: the files only dev dependencies vendor.
+# Written by `nvl install`: the files only development uses.
+/nvl/
 /github+com/jrop/args+nvim@32d813a720b4/args.lua
 /github+com/jrop/guard+nvim@cba45337fb1c/guard.lua
 /github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
