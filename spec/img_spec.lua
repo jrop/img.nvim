@@ -1404,3 +1404,64 @@ describe('img on a kitty terminal', function()
     end)
   end
 end)
+
+describe('img options', function()
+  --- An options table built loosely, since each case passes a bad one.
+  --- @param t table
+  --- @return any
+  local function loose(t) return t end
+
+  for _, case in ipairs {
+    { call = 'img.buffer', run = function(opts) Img.buffer(opts) end },
+    { call = 'img.window', run = function(opts) Img.window(opts) end },
+    { call = 'img.editor', run = function(opts) Img.editor(opts) end },
+  } do
+    it(('%s rejects an option it does not know'):format(case.call), function()
+      with_buf({}, function()
+        assert.raises(
+          function() case.run(loose { bufnr = 0, buffer = 0 }) end,
+          case.call .. ' opts: .buffer: unexpected key'
+        )
+      end)
+    end)
+  end
+
+  it('image:update rejects an option it does not know', function()
+    with_buf({}, function()
+      local image = Img.buffer { bufnr = 0 }
+      local ok, err = pcall(image.update, image, loose { row = 0, colum = 0 })
+      image:delete()
+      assert.equal(ok, false)
+      assert.contains(tostring(err), 'image:update opts: .colum: unexpected key')
+    end)
+  end)
+
+  it('image:update rejects a width that is not an integer', function()
+    with_buf({}, function()
+      local image = Img.buffer { bufnr = 0 }
+      local ok, err = pcall(image.update, image, loose { width = '3' })
+      image:delete()
+      assert.equal(ok, false)
+      assert.contains(tostring(err), 'image:update opts: .width: expected integer, got "3"')
+    end)
+  end)
+
+  it('img.virtual rejects a source that is not one', function()
+    Terminal.with({ remote = false }, function()
+      assert.raises(
+        function() Img.virtual(loose { src = 'pixels', cols = 4, rows = 2 }) end,
+        'img.virtual opts: .src: expected img.Source'
+      )
+    end)
+  end)
+
+  it('virtual:update rejects an option it does not know', function()
+    Terminal.with({ remote = false }, function()
+      local image = Img.virtual { src = Img.png(png(40, 20)), cols = 4, rows = 2 }
+      local ok, err = pcall(image.update, image, loose { columns = 6 })
+      image:delete()
+      assert.equal(ok, false)
+      assert.contains(tostring(err), 'virtual:update opts: .columns: unexpected key')
+    end)
+  end)
+end)

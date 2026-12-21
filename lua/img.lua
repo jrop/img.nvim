@@ -17,6 +17,7 @@ local Kitty = require 'img.kitty'
 local Placements = require 'img.placement'
 local Source = require 'img.source'
 local Tty = require 'img.tty'
+local types = require 'img.vendor.nvl.types'
 
 M.png = Source.png
 M.rgba = Source.rgba
@@ -112,7 +113,7 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 
 --- An image's anchor is fixed when it is created. To show one somewhere else,
 --- delete it and create another.
---- @class img.NewOpts
+--- @class (exact) img.NewOpts
 --- @field bufnr? integer Buffer to anchor in, or the image's lifetime owner.
 --- @field win? integer Window to anchor in; for a window image only.
 
@@ -130,7 +131,7 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 --- and the library never deletes it. Edits move either one on screen by
 --- themselves, but moving or deleting the caller's extmark through the extmark
 --- API redraws nothing, so call `update` after doing so.
---- @class img.UpdateOpts
+--- @class (exact) img.UpdateOpts
 --- @field src? img.Source From `img.png`, `img.rgba`, or `img.file`.
 --- @field row? integer 0-based row in the placement's space.
 --- @field col? integer 0-based column in the placement's space.
@@ -256,28 +257,41 @@ end
 
 --- Create an image anchored to a buffer cell. Nothing is painted until a source
 --- and a complete box have been supplied to `update`.
---- @param opts? { bufnr?: integer }
+--- @class (exact) img.BufferOpts
+--- @field bufnr? integer Buffer to anchor in, or the image's lifetime owner.
+
+--- @param opts? img.BufferOpts
 --- @return img.Image
-function M.buffer(opts) return new(Placements.buffer, resolve_bufnr((opts or {}).bufnr)) end
+function M.buffer(opts)
+  opts = opts or {}
+  types.check(opts, 'img.BufferOpts', 'img.buffer opts')
+  return new(Placements.buffer, resolve_bufnr(opts.bufnr))
+end
 
 --- Create an image anchored to a fixed offset inside one window.
 --- @param opts? img.NewOpts
 --- @return img.Image
 function M.window(opts)
   opts = opts or {}
+  types.check(opts, 'img.NewOpts', 'img.window opts')
   return new(Placements.window, opts.bufnr, resolve_win(opts.win))
 end
 
 --- Create an image anchored to the editor grid.
---- @param opts? { bufnr?: integer }
+--- @param opts? img.BufferOpts
 --- @return img.Image
-function M.editor(opts) return new(Placements.editor, (opts or {}).bufnr) end
+function M.editor(opts)
+  opts = opts or {}
+  types.check(opts, 'img.BufferOpts', 'img.editor opts')
+  return new(Placements.editor, opts.bufnr)
+end
 
 --- Merge the provided fields and redraw.
 --- @param opts? img.UpdateOpts
 function Image:update(opts)
   if not self.alive then return end
   opts = opts or {}
+  types.check(opts, 'img.UpdateOpts', 'image:update opts')
 
   -- A partial update leaves an omitted source alone. Removing the image is
   -- `delete()`, not an update with an empty source.
@@ -521,7 +535,7 @@ end
 -- Virtual images
 --------------------------------------------------------------------------------
 
---- @class img.VirtualOpts
+--- @class (exact) img.VirtualOpts
 --- @field src img.Source
 --- @field cols integer
 --- @field rows integer
@@ -563,6 +577,7 @@ end
 --- @param opts img.VirtualOpts
 --- @return img.Virtual
 function M.virtual(opts)
+  types.check(opts, 'img.VirtualOpts', 'img.virtual opts')
   check_box(opts.cols, opts.rows)
   local id = Kitty.new_id()
   local self = setmetatable(
@@ -581,8 +596,14 @@ end
 --- it yields. Pixels sent under the old id would drop its placement, and the
 --- terminal could paint a frame of empty cells before the place that follows,
 --- which reads as a flicker on every animated frame.
---- @param opts { src?: img.Source, cols?: integer, rows?: integer }
+--- @class (exact) img.VirtualUpdateOpts
+--- @field src? img.Source
+--- @field cols? integer
+--- @field rows? integer
+
+--- @param opts img.VirtualUpdateOpts
 function Virtual:update(opts)
+  types.check(opts, 'img.VirtualUpdateOpts', 'virtual:update opts')
   local cols, rows = opts.cols or self.cols, opts.rows or self.rows
   check_box(cols, rows)
   local src = opts.src
