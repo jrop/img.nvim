@@ -308,7 +308,9 @@ function Terminal:write(s)
       local features = self.placeholders and keys.e == 'T' and keys.U == '1' and ',e=T,U=1' or ''
       local sequence = ('\027_Gi=%s%s;%s'):format(keys.i, features, self.reply)
       vim.schedule(
-        function() vim.api.nvim_exec_autocmds('TermResponse', { data = { sequence = sequence } }) end
+        function()
+          vim.api.nvim_exec_autocmds('TermResponse', { data = { sequence = sequence } })
+        end
       )
     end
   end

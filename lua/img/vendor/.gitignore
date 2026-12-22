@@ -1,5 +1,4 @@
 # Written by `nvl install`: the files only development uses.
-/nvl/
 /github+com/jrop/args+nvim@32d813a720b4/args.lua
 /github+com/jrop/test+nvim@caeb046e1447/test/assert.lua
 /github+com/jrop/test+nvim@caeb046e1447/test/cli.lua

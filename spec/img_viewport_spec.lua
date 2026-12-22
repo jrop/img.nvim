@@ -312,23 +312,23 @@ describe('img viewport projection', function()
     assert.deep_equal({ shown() }, { 40, false })
 
     -- Opening the float fires WinNew; nothing calls update.
-    nv:run(
-      function()
-        _G.float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
-          relative = 'editor',
-          row = 0,
-          col = 6,
-          width = 4,
-          height = 2,
-        })
-      end
-    )
+    nv:run(function()
+      _G.float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+        relative = 'editor',
+        row = 0,
+        col = 6,
+        width = 4,
+        height = 2,
+      })
+    end)
     nv:drain()
     assert.deep_equal({ shown { row = 1, col = 7, rows = 2, cols = 4 } }, { 32, false })
 
     -- Moving it fires no autocmd, but the redraw moves where its text starts.
     nv:run(
-      function() vim.api.nvim_win_set_config(_G.float, { relative = 'editor', row = 2, col = 0 }) end
+      function()
+        vim.api.nvim_win_set_config(_G.float, { relative = 'editor', row = 2, col = 0 })
+      end
     )
     nv:drain()
     assert.deep_equal({ shown { row = 3, col = 1, rows = 2, cols = 4 } }, { 32, false })

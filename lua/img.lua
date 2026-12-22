@@ -17,7 +17,7 @@ local Kitty = require 'img.kitty'
 local Placements = require 'img.placement'
 local Source = require 'img.source'
 local Tty = require 'img.tty'
-local types = require 'img.vendor.nvl.types'
+local types = require 'img.types'
 
 M.png = Source.png
 M.rgba = Source.rgba
@@ -29,6 +29,12 @@ local live = {}
 
 local PIN = vim.api.nvim_create_namespace 'img.pin'
 
+-- Each plugin that vendors img loads its own copy, and creating an augroup by a
+-- name another copy uses would clear that copy's handlers. An anonymous
+-- namespace's id is unique in the session, so it makes this copy's group so too.
+local LAYOUT = vim.api.nvim_create_namespace ''
+local GROUP = vim.api.nvim_create_augroup('img.' .. LAYOUT, {})
+
 --- The placement id of the virtual placement that keeps an upload's pixels. A
 --- visible placement counts up from 1 and never reaches it.
 local KEEPALIVE = 0xFFFFFFFF
@@ -39,12 +45,10 @@ local KEEPALIVE = 0xFFFFFFFF
 -- tmux, the outer terminal never sees that screen switch, so the images stay on
 -- its normal screen until a delete removes them.
 --
--- The deletes must reach tmux while passthrough is still on, i.e., this handler
--- must run before the one in `img.kitty` that restores `allow-passthrough`.
--- Neovim runs `VimLeavePre` handlers in definition order, and this one is
--- defined when `img` loads, before the first terminal write defines that one.
+-- The deletes must reach tmux while passthrough is still on, so `img.kitty`
+-- restores `allow-passthrough` only at `VimLeave`, which comes later.
 vim.api.nvim_create_autocmd('VimLeavePre', {
-  group = vim.api.nvim_create_augroup('img.exit', {}),
+  group = GROUP,
   callback = function()
     for image in pairs(live) do
       image:delete()
@@ -62,7 +66,7 @@ local clears = 0
 -- every upload as gone and send the pixels again. The resize's redraw, and the
 -- pass that goes with it, come after this count goes up.
 vim.api.nvim_create_autocmd('VimResized', {
-  group = vim.api.nvim_create_augroup('img.resize', {}),
+  group = GROUP,
   callback = function() clears = clears + 1 end,
 })
 
@@ -99,7 +103,7 @@ local pending = false
 -- From 0.12 on, the writes go out in order with the redraw's text, so the pass
 -- also runs at the end of the redraw itself. A scrolled image then moves on the
 -- same frame as its text, and the later pass corrects a new float's cut.
-vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout', {
+vim.api.nvim_set_decoration_provider(LAYOUT, {
   on_end = function()
     if vim.api.nvim_ui_send then after_redraw() end
     if pending then return end
@@ -164,6 +168,14 @@ vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace 'img.layout',
 local Image = {}
 Image.__index = Image
 
+--- A user setting that turns a feature on or off, where nil means "find out".
+--- @alias img.Setting boolean?
+
+--- The setting `vim.g[name]`, which must be a boolean or nil.
+--- @param name 'img'|'img_placeholders'
+--- @return boolean?
+local function setting(name) return types.check(vim.g[name], 'img.Setting', 'vim.g.' .. name) end
+
 --- Whether the terminal shows kitty graphics. The probe blocks for up to a
 --- second, so callers should do this once per mount, not per render.
 ---
@@ -173,10 +185,11 @@ Image.__index = Image
 --- asking, e.g. for a terminal that answers the probe and then draws nothing.
 --- @return boolean
 function M.available()
-  if vim.g.img == false then return false end
+  local enabled = setting 'img'
+  if enabled == false then return false end
   local supported = Kitty.supported()
   if supported ~= nil then return supported end
-  if vim.g.img == nil and not M._warned then
+  if enabled == nil and not M._warned then
     M._warned = true
     vim.api.nvim_echo({
       {
@@ -195,7 +208,8 @@ M._warned = false
 --- known already, without asking it.
 --- @return boolean
 local function shows_placeholders()
-  if vim.g.img_placeholders ~= nil then return vim.g.img_placeholders == true end
+  local placeholders = setting 'img_placeholders'
+  if placeholders ~= nil then return placeholders end
   return vim.env.TERM_PROGRAM == 'ghostty' or Kitty._placeholders == true
 end
 
@@ -208,8 +222,8 @@ end
 --- in either direction; a wrong `true` shows private-use glyphs, not an image.
 --- @return boolean
 function M.placeholders()
-  if vim.g.img_placeholders == nil then
-    if vim.g.img == false then return false end
+  if setting 'img_placeholders' == nil then
+    if setting 'img' == false then return false end
     Kitty.supported()
   end
   return shows_placeholders()
@@ -347,9 +361,9 @@ function Image:_project(screen)
   end
   local upload = self.upload
   local current = upload
-      and upload.clears == clears
-      and Source.same(upload.source, self.source)
-      and upload
+    and upload.clears == clears
+    and Source.same(upload.source, self.source)
+    and upload
     or nil
   if next(slots) == nil then
     -- Keep pixels that are still current, so scrolling back needs only a put.

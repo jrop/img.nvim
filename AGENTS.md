@@ -25,28 +25,27 @@ The repository is a library, not a plugin; it is meant to be vendored.
 
 ## Commands
 
-All tasks use `mise`:
+The scripts are in `nvelope.json`, and [mise](https://mise.jdx.dev) installs the
+tools they use, `nvl` included:
 
-- `mise run fmt` — format with stylua
-- `mise run fmt:check` — check formatting
-- `mise run lint` — type-check with `emmylua_check` (warnings are errors)
-- `mise run test` — run the specs against the default Neovim (`nvim_default` in
-  `mise.toml`)
-- `mise run test:all` — run the specs against every version in `nvim_versions`:
-  the oldest supported release (0.10) through nightly
-- `mise run test:version [--coverage] <version>` — run the specs against one
-  Neovim version, which mise installs first (`nightly` is refreshed when its tag
-  moves)
-- `mise run test:coverage` — run the default version's specs with line coverage
-- `mise run ci` — `fmt:check` → `lint` → `test:all`
+- `nvl run fmt` — format with `nvl fmt`
+- `nvl run fmt:check` — check formatting
+- `nvl run lint` — type-check with `emmylua_check` (warnings are errors)
+- `nvl run test` — run the specs against the Neovim that `mise.toml` pins
+- `nvl run test:all` — run the specs against 0.10.4, 0.11.7, 0.12.6,
+  0.13.0, and nightly
+- `nvl run --neovim <version> test` — run the specs against one
+  Neovim version, which `nvl` installs first
+- `nvl run test:coverage` — run the default version's specs with line coverage
+- `nvl run ci` — `fmt:check` → `lint` → `test:all`
 
 The specs run on test.nvim's own runner, so the suite needs no Lua, luarocks,
 or busted install. Run one spec file, or narrow by case name, by invoking the
 vendored file directly:
 
 ```sh
-mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lua spec/img_spec.lua
-mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lua --filter 'tab switch'
+nvl run --neovim nightly test -- spec/img_spec.lua
+nvl run --neovim nightly test -- --filter 'tab switch'
 ```
 
 ## Architecture
@@ -89,12 +88,15 @@ mise exec vfox:jdx/vfox-neovim@nightly -- nvim --clean -l lua/img/vendor/test.lu
   `allow-passthrough` option.
 - **`spec/img_spec.lua`** — host-side sources, uploads, cropping, partial
   updates, window/editor anchors, the terminal probe, and lifecycle tests.
+- **`spec/img_copies_spec.lua`** — child-nvim tests that load img twice, as two
+  plugins that vendor it do. Every handler and decoration provider must belong
+  to one copy, so name none of them with a fixed string.
 - **`spec/img_viewport_spec.lua`** — child-nvim tests for real window geometry,
   the pass after each redraw, cropping on a real scroll, terminal resizes, tab switches, window placements, and
   buffer-wipe cleanup.
 - **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
   RPC harness, runner, and coverage), vendored by `nvl` from
-  `nvelope.json`. The file is generated and stylua-ignored, so change the
+  `nvelope.json`. The file is generated and `nvl fmt` skips it, so change the
   pin and run `nvl install` rather than editing it. Specs import the
   spec API from it, i.e., `describe`, `it`, and `assert` are locals, not
   busted globals. Its `assert.deep_equal` takes `(got, want)`.
@@ -133,7 +135,7 @@ and no optional describe that disappears on a fresh clone.
 ## Conventions
 
 - LuaJIT; do **not** use goto.
-- Stylua: single quotes, no call parentheses for simple statements, 2-space
+- `nvl fmt`: single quotes, no call parentheses for simple statements, 2-space
   indent, 100-column width, sorted requires.
 - 0-based `row`/`col` input for `img`, matching extmarks and the Neovim buffer
   API. The meaning of the cell depends on the placement: a buffer position, a

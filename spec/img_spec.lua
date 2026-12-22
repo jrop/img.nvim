@@ -12,6 +12,8 @@ local Terminal = dofile 'spec/terminal.lua'
 local Test = require 'img.vendor.test'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
+--- @type fun(): img
+local load_copy = dofile 'spec/load_copy.lua'
 
 --------------------------------------------------------------------------------
 -- TEST HELPERS
@@ -182,6 +184,24 @@ describe('img available when turned off', function()
     end)
     vim.g.img = nil
     if not ok then error(err, 0) end
+  end)
+end)
+
+describe('img settings', function()
+  it('rejects a vim.g.img that is not a boolean, such as a Vimscript 0', function()
+    vim.g.img = 0
+    local ok, err = pcall(Img.available)
+    vim.g.img = nil
+    assert.equal(ok, false)
+    assert.contains(tostring(err), 'vim.g.img: expected boolean, got 0')
+  end)
+
+  it('rejects a vim.g.img_placeholders that is not a boolean', function()
+    vim.g.img_placeholders = 1
+    local ok, err = pcall(Img.placeholders)
+    vim.g.img_placeholders = nil
+    assert.equal(ok, false)
+    assert.contains(tostring(err), 'vim.g.img_placeholders: expected boolean, got 1')
   end)
 end)
 
@@ -580,7 +600,7 @@ describe('img in tmux', function()
         image:update { src = Img.png(png(40, 20)), row = 0, col = 0, width = 4, height = 2 }
         image:delete()
         if before_exit then before_exit() end
-        vim.api.nvim_exec_autocmds('VimLeavePre', { group = 'img.tmux' })
+        vim.api.nvim_exec_autocmds('VimLeave', {})
       end)
     end)
   end
@@ -624,6 +644,7 @@ describe('img in tmux', function()
 
         -- Every exit handler runs, in Neovim's order, as on a real exit.
         vim.api.nvim_exec_autocmds('VimLeavePre', {})
+        vim.api.nvim_exec_autocmds('VimLeave', {})
         assert.is_nil(tmux.option)
         assert.deep_equal(term.images, {})
       end)
@@ -1243,7 +1264,13 @@ describe('img on a kitty terminal', function()
         local height = vim.api.nvim_win_get_height(win)
         local image = Img.window { win = win }
         -- The last text row plus three rows below the window.
-        image:update { src = Img.png(png(40, 40)), row = height - 1, col = 0, width = 4, height = 4 }
+        image:update {
+          src = Img.png(png(40, 40)),
+          row = height - 1,
+          col = 0,
+          width = 4,
+          height = 4,
+        }
 
         local shown = term:visible()
         assert.equal(#shown, 1)
@@ -1303,29 +1330,16 @@ describe('img on a kitty terminal', function()
   end)
 
   it('keeps the images of two copies of the library apart', function()
-    --- A second copy, as a second plugin vendoring img would load it.
-    local function load_copy()
-      local saved = {}
-      for name, value in pairs(package.loaded) do
-        if name == 'img' or name:match '^img%.' then
-          saved[name], package.loaded[name] = value, nil
-        end
-      end
-      --- @diagnostic disable-next-line: duplicate-require
-      local copy = require 'img'
-      for name in pairs(package.loaded) do
-        if name == 'img' or name:match '^img%.' then package.loaded[name] = nil end
-      end
-      for name, value in pairs(saved) do
-        package.loaded[name] = value
-      end
-      return copy
-    end
-
     with_buf({ 'one', 'two' }, function()
       Terminal.with({ remote = false }, function(term)
         local first = Img.buffer { bufnr = 0 }
-        first:update { src = Img.png(png(40, 20, 'FIRST')), row = 0, col = 0, width = 4, height = 1 }
+        first:update {
+          src = Img.png(png(40, 20, 'FIRST')),
+          row = 0,
+          col = 0,
+          width = 4,
+          height = 1,
+        }
         local Copy = load_copy()
         local second = Copy.buffer { bufnr = 0 }
         second:update {

@@ -26,4 +26,4 @@ jobs:
       # git ignores the dev dependencies, so CI restores them, and fails if a
       # tracked file no longer matches the lock.
       - run: nvl install --frozen
-      - run: mise run ci
+      - run: nvl run ci

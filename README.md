@@ -302,12 +302,12 @@ motion-trail brightness and `fade` when the whole buffer should lose opacity.
 ## Development
 
 ```sh
-mise run test        # the default Neovim (nvim_default in mise.toml)
-mise run test:all    # every version in nvim_versions, 0.10 through nightly
-mise run test:version 0.10.4
-mise run fmt:check
-mise run lint
-mise run ci
+nvl run test        # the Neovim that mise.toml pins
+nvl run test:all    # 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly
+nvl run --neovim 0.10.4 test
+nvl run fmt:check
+nvl run lint
+nvl run ci
 ```
 
 The placement tests run host-side against a fake kitty terminal
