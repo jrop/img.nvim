@@ -1,6 +1,3 @@
---- @diagnostic disable: duplicate-set-field
---- @diagnostic disable: global-in-non-module
---- @diagnostic disable: need-check-nil
 --- @diagnostic disable: undefined-field
 
 --- Two copies of img in one Neovim, as two plugins that vendor it load them.
@@ -17,6 +14,7 @@ describe('two copies of img', function()
   before_each(function()
     nv = Nvim.start { rows = 20, columns = 60 }
     nv:run(function(...)
+      --- @type string
       local spec_dir = ...
       _G.Terminal = dofile(spec_dir .. '/terminal.lua')
       _G.load_copy = dofile(spec_dir .. '/load_copy.lua') --[[@as fun(): img]]
@@ -33,6 +31,8 @@ describe('two copies of img', function()
       vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
 
       --- Show a 40x20 PNG at a 0-based buffer row, with one copy of img.
+      --- @param Img img
+      --- @param row integer
       function _G.show(Img, row)
         local png = '\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\40\0\0\0\20'
         local image = Img.buffer { bufnr = 0 }
@@ -84,9 +84,10 @@ describe('two copies of img', function()
 
   it('both delete their images in tmux before passthrough goes back off', function()
     local after_exit = nv:run(function()
-      local tmux = _G.Terminal.tmux_pane '%1'
+      local Terminal = _G.Terminal --- @type spec.Terminal
+      local tmux = Terminal.tmux_pane '%1'
       local left
-      _G.Terminal.with({ remote = false, tmux = tmux }, function(term)
+      Terminal.with({ remote = false, tmux = tmux }, function(term)
         _G.show(require 'img', 4)
         _G.show(_G.load_copy(), 6)
         vim.api.nvim_exec_autocmds('VimLeavePre', {})

@@ -30,7 +30,7 @@ tools they use, `nvl` included:
 
 - `nvl run fmt` — format with `nvl fmt`
 - `nvl run fmt:check` — check formatting
-- `nvl run lint` — type-check with `emmylua_check` (warnings are errors)
+- `nvl run lint` — type-check with `nvl check`
 - `nvl run test` — run the specs against the Neovim that `mise.toml` pins
 - `nvl run test:all` — run the specs against 0.10.4, 0.11.7, 0.12.6,
   0.13.0, and nightly

@@ -123,6 +123,7 @@ local function floats_above(wins, zindex)
       -- right, bottom, and left sides; a side is drawn unless it is empty.
       local border = config.border or {}
       local function side(i)
+        --- @type string|string[]|nil
         local char = border[i]
         if type(char) == 'table' then char = char[1] end
         return (char and char ~= '') and 1 or 0
@@ -163,6 +164,7 @@ local function read_view(winid)
   local info = vim.fn.getwininfo(winid)[1]
   if not info then return nil end
   -- getwininfo() only reports leftcol from 0.11 on.
+  --- @type vim.fn.winsaveview.ret
   local saved = vim.api.nvim_win_call(winid, vim.fn.winsaveview)
   local origin = vim.fn.screenpos(winid, saved.topline, saved.leftcol + 1)
   if origin.row == 0 then return nil end

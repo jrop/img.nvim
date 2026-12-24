@@ -118,18 +118,19 @@ local function character_pixels(buf, text)
     pixels[row - 1] = cells
   end
 
-  local tree = assert(vim.treesitter.get_parser(buf, 'lua')):parse()[1]
+  local tree = assert(assert(assert(vim.treesitter.get_parser(buf, 'lua')):parse())[1])
   local query = assert(vim.treesitter.query.get('lua', 'highlights'))
   for id, node in query:iter_captures(tree:root(), buf) do
-    local name = query.captures[id]
+    local name = assert(query.captures[id])
     local color = fg_pixel('@' .. name .. '.lua') or fg_pixel('@' .. name)
     local start_row, start_col, end_row, end_col = node:range()
     -- A node that ends a line ends at column 0 of the next, which paints nothing.
     for row = start_row, end_row do
+      local cells = pixels[row] or {}
       local first = row == start_row and start_col or 0
       local last = row == end_row and end_col - 1 or MAP_CHARS - 1
       for col = first, last do
-        if color and pixels[row][col] then pixels[row][col] = color end
+        if color and cells[col] then cells[col] = color end
       end
     end
   end
@@ -154,9 +155,10 @@ local function minimap(buf, top, bottom, cursor)
     elseif row >= top and row <= bottom then
       fill = colors.band
     end
+    local cells = assert(pixels[row])
     local line = {}
     for col = 0, MAP_CHARS - 1 do
-      line[col + 1] = pixels[row][col] or fill
+      line[col + 1] = cells[col] or fill
     end
     -- Two pixel rows per line keep a short file from looking squashed.
     local bytes = table.concat(line)

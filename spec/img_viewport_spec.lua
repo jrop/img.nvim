@@ -1,9 +1,5 @@
 --- @diagnostic disable: assign-type-mismatch
---- @diagnostic disable: duplicate-set-field
---- @diagnostic disable: global-in-non-module
---- @diagnostic disable: missing-fields
 --- @diagnostic disable: need-check-nil
---- @diagnostic disable: undefined-field
 
 --- Viewport integration tests for img.nvim.
 ---
@@ -33,6 +29,7 @@ describe('img viewport projection', function()
     -- the terminal counts as local and outside tmux, whatever shell runs the
     -- specs.
     nv:run(function(...)
+      --- @type string
       local terminal_path = ...
       _G.term = dofile(terminal_path).new()
       vim.api.nvim_ui_send = function(s) _G.term:write(s) end
@@ -49,14 +46,15 @@ describe('img viewport projection', function()
   end)
 
   --- What the child's terminal shows, top to bottom, without the pixel bytes.
-  --- @return table[]
+  --- @return spec.TerminalPlacement[]
   local function visible()
     return nv:run(function()
-      return vim.tbl_map(function(p)
-        p.data = nil
-        return p
-      end, _G.term:visible())
-    end)
+      local shown = _G.term:visible() --- @type { data?: string }[]
+      for _, placement in ipairs(shown) do
+        placement.data = nil
+      end
+      return shown
+    end) --[[@as spec.TerminalPlacement[] ]]
   end
 
   --- @return integer
@@ -85,6 +83,7 @@ describe('img viewport projection', function()
   --- @param col integer
   local function create_image(width, height, row, col)
     nv:run(function(...)
+      --- @type integer, integer, integer, integer
       local w, h, r, c = ...
       local Img = require 'img'
       _G.image = Img.buffer { bufnr = _G.buf }
@@ -96,6 +95,7 @@ describe('img viewport projection', function()
   --- @param line integer  1-based line number
   local function scroll_to(line)
     nv:run(function(...)
+      --- @type integer
       local l = ...
       vim.api.nvim_win_set_cursor(0, { l, 0 })
       vim.cmd 'normal! zt'
@@ -107,10 +107,10 @@ describe('img viewport projection', function()
   --- @param line integer
   --- @return integer
   local function screen_row(line)
-    return nv:run(
-      function(...) return vim.fn.screenpos(vim.api.nvim_get_current_win(), ..., 1).row end,
-      line
-    )
+    return nv:run(function(...)
+      local lnum = ... --[[@as integer]]
+      return vim.fn.screenpos(vim.api.nvim_get_current_win(), lnum, 1).row
+    end, line)
   end
 
   it('places the image when its anchor is on screen', function()
@@ -144,6 +144,7 @@ describe('img viewport projection', function()
     make_buffer()
     create_image(3, 2, 2, 0)
 
+    --- @type integer
     local row = nv:run(function()
       vim.cmd 'execute "normal! \\<C-e>" | redraw'
       return _G.term:visible()[1].row
@@ -399,7 +400,8 @@ describe('img viewport projection', function()
     assert.deep_equal({ visible()[1].row, visible()[1].col }, { screen_row(5), 6 })
 
     local marks = nv:run(function()
-      local ns = vim.api.nvim_get_namespaces()['img.pin']
+      --- @type integer
+      local ns = _G.image.mark.ns
       local before = #vim.api.nvim_buf_get_extmarks(_G.buf, ns, 0, -1, {})
       _G.image:delete()
       return { before, #vim.api.nvim_buf_get_extmarks(_G.buf, ns, 0, -1, {}) }
@@ -414,7 +416,7 @@ describe('img viewport projection', function()
       vim.api.nvim_buf_set_lines(_G.buf, height - 1, height, false, { ('x'):rep(500) })
       return { height, vim.fn.line 'w$' }
     end)
-    local height = last[1] --[[@as integer]]
+    local height = last[1]
     assert.equal(last[2], height - 1)
 
     create_image(3, 2, height - 1, 0)
@@ -525,6 +527,7 @@ describe('img viewport projection', function()
 
   it('rejects an extmark that does not exist, or one passed with a row', function()
     make_buffer()
+    --- @type string[]
     local errors = nv:run(function()
       local Img = require 'img'
       local ns = vim.api.nvim_create_namespace 'caller'
@@ -555,6 +558,7 @@ describe('img viewport projection', function()
 
   it('shows an image again after a terminal resize clears the screen', function()
     resize(true)
+    --- @type spec.TerminalShown[]
     local shown = nv:run(function() return _G.term:visible() end)
     assert.equal(#shown, 1)
     assert.equal(shown[1].data, nv:run(function() return _G.PNG end))
@@ -591,6 +595,7 @@ describe('img viewport projection', function()
     end)
     nv:drain()
 
+    --- @type spec.TerminalShown[]
     local shown = nv:run(function() return _G.term:visible() end)
     assert.equal(#shown, 1)
     assert.equal(shown[1].data, nv:run(function() return _G.PNG end))

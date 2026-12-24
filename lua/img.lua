@@ -27,7 +27,7 @@ M.file = Source.file
 --- @type table<img.Image, true>
 local live = {}
 
-local PIN = vim.api.nvim_create_namespace 'img.pin'
+local PIN = vim.api.nvim_create_namespace ''
 
 -- Each plugin that vendors img loads its own copy, and creating an augroup by a
 -- name another copy uses would clear that copy's handlers. An anonymous
@@ -153,7 +153,7 @@ vim.api.nvim_set_decoration_provider(LAYOUT, {
 --- @field private win? integer
 --- @field private row? integer A window or editor image's offset.
 --- @field private col? integer A window or editor image's offset.
---- @field private mark? { bufnr: integer, ns: integer, id: integer } The extmark a buffer image follows, which it deletes only when it is in the `img.pin` namespace.
+--- @field private mark? { bufnr: integer, ns: integer, id: integer } The extmark a buffer image follows, which it deletes only when it is in the library's own namespace.
 --- @field private width? integer
 --- @field private height? integer
 --- @field private zindex integer
@@ -335,7 +335,8 @@ function Image:_project(screen)
   local row, col = self:_cell()
 
   -- Nothing to paint, or no complete box yet: remove whatever is on screen.
-  if not self.source or row == nil or col == nil or self.width == nil or self.height == nil then
+  local source = self.source
+  if not source or row == nil or col == nil or self.width == nil or self.height == nil then
     self:_remove_all()
     return
   end
@@ -348,7 +349,7 @@ function Image:_project(screen)
     col = col,
     width = self.width,
     height = self.height,
-    source = self.source,
+    source = source,
     under_floats = self.under_floats,
   }
   -- Key each slot by where it is and its place there, so a slot that stays
@@ -362,7 +363,7 @@ function Image:_project(screen)
   local upload = self.upload
   local current = upload
     and upload.clears == clears
-    and Source.same(upload.source, self.source)
+    and Source.same(upload.source, source)
     and upload
     or nil
   if next(slots) == nil then
@@ -381,9 +382,9 @@ function Image:_project(screen)
   local replaced --- @type integer?
   if not current then
     replaced = upload and upload.id
-    current = { id = Kitty.new_id(), source = self.source, clears = clears }
+    current = { id = Kitty.new_id(), source = source, clears = clears }
     self.upload = current
-    Kitty.transmit(current.id, current.source)
+    Kitty.transmit(current.id, source)
     -- A full clear drops the visible placements, and the terminal then frees an
     -- image left with none, pixels included. It never drops a virtual one, so
     -- one that draws nothing keeps the pixels, for the next pass to put again.
@@ -457,7 +458,7 @@ function Image:_pin(row, col)
   row, col = row or now_row, col or now_col
   if row == nil or col == nil then error('img: place a buffer image with both row and col', 4) end
   local bufnr = self.bufnr --[[@as integer]]
-  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1]
+  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1] or ''
   local own = self.mark and self.mark.ns == PIN and self.mark.id or nil
   local id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
   self.mark = { bufnr = bufnr, ns = PIN, id = id }
@@ -539,10 +540,9 @@ function Image:_detach()
     pcall(vim.api.nvim_del_autocmd, self.buffer_autocmd_id)
     self.buffer_autocmd_id = nil
   end
-  if self.window_autocmd_id then
-    pcall(vim.api.nvim_del_autocmd, self.window_autocmd_id)
-    self.window_autocmd_id = nil
-  end
+  if not self.window_autocmd_id then return end
+  pcall(vim.api.nvim_del_autocmd, self.window_autocmd_id)
+  self.window_autocmd_id = nil
 end
 
 --------------------------------------------------------------------------------

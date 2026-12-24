@@ -1,6 +1,3 @@
---- @diagnostic disable: assign-type-mismatch
---- @diagnostic disable: duplicate-set-field
---- @diagnostic disable: missing-fields
 --- @diagnostic disable: need-check-nil
 --- @diagnostic disable: undefined-field
 
@@ -115,13 +112,15 @@ end)
 describe('img with a terminal that does not read files', function()
   if vim.fn.has 'nvim-0.12' == 0 then return end
 
-  for _, case in ipairs {
+  --- @type { says: string, source: fun(path: string): img.Source }[]
+  local cases = {
     { says = 'a file source', source = function(path) return Img.file(path) end },
     {
       says = 'an RGBA source',
       source = function() return Img.rgba(string.rep('\1\2\3\4', 6), 3, 2) end,
     },
-  } do
+  }
+  for _, case in ipairs(cases) do
     it('sends ' .. case.says .. ' as base64 once the probe finds that out', function()
       local path = vim.fn.tempname()
       write_file(path, png(40, 20, 'FROM-DISK'))
@@ -208,9 +207,10 @@ end)
 describe('img available where the terminal cannot be asked', function()
   --- The messages `f` echoes, as `{ text, highlight }` pairs.
   --- @param f fun()
-  --- @return string[][]
+  --- @return [string, (integer|string)?][]
   local function echoes(f)
-    local saved, got = vim.api.nvim_echo, {}
+    local saved = vim.api.nvim_echo
+    local got = {} --- @type [string, (integer|string)?][]
     vim.api.nvim_echo = function(chunks)
       vim.list_extend(got, chunks)
       return 0
@@ -413,7 +413,7 @@ describe('img virtual', function()
           .. vim.fn.nr2char(0x0305)
 
         assert.equal(max, 297)
-        assert.equal(vim.endswith(image:lines()[1], last), true)
+        assert.equal(vim.endswith(assert(image:lines()[1]), last), true)
         assert.equal(pcall(image.update, image, { rows = max + 1 }), false)
         image:delete()
         assert.equal(
@@ -549,8 +549,10 @@ describe('img cell size', function()
   -- A second vendored copy runs this module again in the same Lua state, so
   -- its C declarations must not redefine the first copy's.
   it('loads a second copy and still reports the cell size', function()
+    --- @type unknown
     local saved = package.loaded['img.tty']
     package.loaded['img.tty'] = nil
+    --- @type boolean, unknown
     local ok, second = pcall(require, 'img.tty')
     package.loaded['img.tty'] = saved
     if not ok then error(second) end
@@ -1090,7 +1092,6 @@ describe('img on a kitty terminal', function()
     with_buf({ '1', '2', '3', '4', '5', '6', '7', '8' }, function()
       Terminal.with({ remote = false }, function(term)
         local win = vim.api.nvim_get_current_win()
-        ---@diagnostic disable-next-line: deprecated switch to nvim_win_resize
         ---when we don't support old versions of Neovim
         vim.api.nvim_win_set_height(win, 5)
         local image = Img.buffer { bufnr = 0 }
@@ -1422,14 +1423,16 @@ end)
 describe('img options', function()
   --- An options table built loosely, since each case passes a bad one.
   --- @param t table
-  --- @return any
+  --- @return table
   local function loose(t) return t end
 
-  for _, case in ipairs {
+  --- @type { call: string, run: fun(opts: table) }[]
+  local cases = {
     { call = 'img.buffer', run = function(opts) Img.buffer(opts) end },
     { call = 'img.window', run = function(opts) Img.window(opts) end },
     { call = 'img.editor', run = function(opts) Img.editor(opts) end },
-  } do
+  }
+  for _, case in ipairs(cases) do
     it(('%s rejects an option it does not know'):format(case.call), function()
       with_buf({}, function()
         assert.raises(

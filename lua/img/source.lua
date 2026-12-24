@@ -26,8 +26,11 @@ local M = {}
 --- @param at integer 1-based offset of a big-endian 32-bit integer.
 --- @return integer
 local function be32(s, at)
-  local a, b, c, d = s:byte(at, at + 3)
-  return ((a * 256 + b) * 256 + c) * 256 + d
+  local value = 0
+  for i = at, at + 3 do
+    value = value * 256 + assert(s:byte(i))
+  end
+  return value
 end
 
 local PNG_SIGNATURE = '\137PNG\r\n\26\n'

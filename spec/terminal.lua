@@ -10,6 +10,7 @@
 
 local Kitty = require 'img.kitty'
 local Tty = require 'img.tty'
+--- @type table
 local ffi = require 'ffi'
 
 ffi.cdef [[
@@ -21,6 +22,7 @@ ffi.cdef [[
 --- @type ffi.namespace*?
 local zlib
 for _, name in ipairs { 'z', 'libz.so.1' } do
+  --- @type boolean, table
   local ok, lib = pcall(ffi.load, name)
   if ok then
     zlib = lib
@@ -33,6 +35,7 @@ end
 --- @return string
 local function inflate(bytes, size)
   assert(zlib, 'a compressed upload needs the host zlib to inflate it')
+  --- @type table
   local out = ffi.new('uint8_t[?]', size)
   local len = ffi.new('unsigned long[1]', size) --[[@as integer[] ]]
   assert(zlib.spec_zlib_uncompress(out, len, bytes, #bytes) == 0, 'corrupt zlib payload')
@@ -47,6 +50,9 @@ end
 --- @field compressed boolean Whether the payload was zlib-compressed (`o=z`).
 --- @field data string The decoded pixel bytes.
 --- @field path? string The file a `t=f` or `t=t` upload named.
+
+--- @class spec.TerminalShown: spec.TerminalPlacement
+--- @field data string The pixel bytes of the image.
 
 --- @class spec.TerminalPlacement
 --- @field image integer
@@ -140,19 +146,21 @@ function Terminal:_transmit(keys, payload)
   local first = pending.keys
   if not self.files and (first.t or 'd') ~= 'd' then return end
   local decoded = vim.base64.decode(table.concat(pending.payload))
+  --- @type spec.TerminalImage
   local image = {
-    format = tonumber(first.f),
+    format = int(first.f),
     medium = first.t or 'd',
-    width = tonumber(first.s),
-    height = tonumber(first.v),
+    width = first.s and int(first.s),
+    height = first.v and int(first.v),
     compressed = first.o == 'z',
+    data = decoded,
   }
-  if image.medium == 'd' then
-    image.data = image.compressed and inflate(decoded, int(first.s) * int(first.v) * 4) or decoded
-  else
+  if image.medium ~= 'd' then
     image.path = decoded
     image.data = read(decoded)
     if image.medium == 't' then os.remove(decoded) end
+  elseif image.compressed then
+    image.data = inflate(decoded, int(first.s) * int(first.v) * 4)
   end
   -- New pixels under an id replace the image, and kitty drops its placements.
   local id = int(first.i)
@@ -166,12 +174,12 @@ end
 function Terminal:_put(keys, cursor)
   local id = int(keys.i)
   -- A real terminal ignores such a put, which would hide an ordering bug.
-  if not self.images[id] then error('put for image ' .. keys.i .. ' that was never uploaded') end
+  if not self.images[id] then error('put for image ' .. id .. ' that was never uploaded') end
   if keys.U == '1' then
     self.virtual[id] = { cols = int(keys.c), rows = int(keys.r) }
     return
   end
-  self.placements[keys.i .. ':' .. keys.p] = {
+  self.placements[assert(keys.i) .. ':' .. assert(keys.p)] = {
     image = id,
     row = cursor.row,
     col = cursor.col,
@@ -187,10 +195,10 @@ end
 
 --- @param keys table<string, string>
 function Terminal:_delete(keys)
-  local id = keys.i
+  local id = assert(keys.i)
   if keys.d == 'I' then
-    self.images[tonumber(id)] = nil
-    self.virtual[tonumber(id)] = nil
+    self.images[int(id)] = nil
+    self.virtual[int(id)] = nil
     for key in pairs(self.placements) do
       if vim.startswith(key, id .. ':') then self.placements[key] = nil end
     end
@@ -317,13 +325,13 @@ function Terminal:write(s)
 end
 
 --- Every placement, sorted top to bottom, then left to right, with its image.
---- @return (spec.TerminalPlacement|{ data: string })[]
+--- @return spec.TerminalShown[]
 function Terminal:visible()
   local list = {}
   for _, placement in pairs(self.placements) do
     table.insert(
       list,
-      vim.tbl_extend('force', placement, { data = self.images[placement.image].data })
+      vim.tbl_extend('force', placement, { data = assert(self.images[placement.image]).data })
     )
   end
   table.sort(list, function(a, b)
@@ -374,7 +382,7 @@ function Terminal.with(opts, f)
     vim.system = function(cmd)
       assert(cmd[1] == 'tmux', 'only tmux is faked: ' .. table.concat(cmd, ' '))
       local result = run_tmux(tmux, vim.list_slice(cmd, 2))
-      return { wait = function() return result end }
+      return { wait = function() return result end } --[[@as vim.SystemObj]]
     end
   end
 

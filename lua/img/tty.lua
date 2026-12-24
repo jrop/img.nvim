@@ -5,6 +5,7 @@
 --- the protocol: any image, whatever carries it, looks sharp only when it is
 --- sized from the cells it covers.
 
+--- @type table
 local ffi = require 'ffi'
 
 local M = {}
