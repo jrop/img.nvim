@@ -241,8 +241,11 @@ only `delete` removes it.
 `Img.available()` makes, that it shows placeholders (kitty 0.50 and later), and
 in Ghostty, which `$TERM_PROGRAM` names, since it does not say. Where the
 terminal cannot be asked (before Neovim 0.12, inside tmux, Ghostty over SSH), it
-is false. Set `vim.g.img_placeholders = true` there if placeholders show, or
-`false` to turn them off.
+is false. It is also false in a terminal that does not report its size in
+pixels, such as Herdr: images are scaled there, and scaling each row of
+placeholders by itself can leave a seam between rows. Set
+`vim.g.img_placeholders = true` to use placeholders anyway, or `false` to turn
+them off.
 
 ## Examples
 

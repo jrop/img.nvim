@@ -456,33 +456,48 @@ describe('img keepalive', function()
 end)
 
 describe('img placeholders', function()
+  local window = { rows = 40, cols = 120, width = 1920, height = 1280 }
+
   -- Neovim reports a terminal's graphics reply through TermResponse from 0.12 on.
   if vim.fn.has 'nvim-0.12' == 0 then return end
 
   it('reports a terminal whose feature query answers U=1', function()
     Terminal.with(
-      { remote = false, reply = 'OK', placeholders = true },
+      { remote = false, reply = 'OK', placeholders = true, window = window },
       function() assert.equal(Img.placeholders(), true) end
     )
   end)
 
   it('reports Ghostty, which does not answer the feature query', function()
     Terminal.with(
-      { remote = false, reply = 'OK', program = 'ghostty' },
+      { remote = false, reply = 'OK', program = 'ghostty', window = window },
       function() assert.equal(Img.placeholders(), true) end
+    )
+  end)
+
+  it('rejects a terminal that hides its pixel size, where each row would show a seam', function()
+    local hidden = { rows = 42, cols = 135, width = 0, height = 0 }
+    Terminal.with(
+      { remote = false, reply = 'OK', program = 'ghostty', window = hidden },
+      function() assert.equal(Img.placeholders(), false) end
     )
   end)
 
   it('rejects a terminal that answers the feature query like any other', function()
     Terminal.with(
-      { remote = false, reply = 'OK' },
+      { remote = false, reply = 'OK', window = window },
       function() assert.equal(Img.placeholders(), false) end
     )
   end)
 
   it('rejects a terminal it cannot ask, unless vim.g.img_placeholders says yes', function()
-    local tmux =
-      { remote = false, reply = 'OK', placeholders = true, tmux = Terminal.tmux_pane '%21' }
+    local tmux = {
+      remote = false,
+      reply = 'OK',
+      placeholders = true,
+      window = window,
+      tmux = Terminal.tmux_pane '%21',
+    }
     local results = {}
     local ok, err = pcall(Terminal.with, tmux, function()
       results[1] = Img.placeholders()
@@ -498,7 +513,7 @@ describe('img placeholders', function()
     vim.g.img_placeholders = false
     local ok, err = pcall(
       Terminal.with,
-      { remote = false, reply = 'OK', placeholders = true },
+      { remote = false, reply = 'OK', placeholders = true, window = window },
       function(term)
         assert.equal(Img.placeholders(), false)
         assert.deep_equal(term.writes, {})

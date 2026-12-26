@@ -59,14 +59,25 @@ end
 -- The most common cell size, for a terminal that keeps its pixels to itself.
 local FALLBACK_W, FALLBACK_H = 8, 16
 
+--- The window's size, or nil when the terminal keeps its pixels to itself: some
+--- leave the pixel fields at zero.
+--- @return img.tty.Window?
+local function measured_window()
+  local window = M._window()
+  if not window or window.width == 0 or window.height == 0 then return nil end
+  return window
+end
+
+--- Whether `cell_size` is the terminal's own answer, not the fallback.
+--- @return boolean
+function M.reports_pixels() return measured_window() ~= nil end
+
 --- The size of one cell, in pixels.
 --- @return integer w
 --- @return integer h
 function M.cell_size()
-  local window = M._window()
+  local window = measured_window()
   if not window then return FALLBACK_W, FALLBACK_H end
-  -- Some terminals leave the pixel fields at zero.
-  if window.width == 0 or window.height == 0 then return FALLBACK_W, FALLBACK_H end
   return math.floor(window.width / window.cols), math.floor(window.height / window.rows)
 end
 

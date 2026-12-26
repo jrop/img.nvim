@@ -213,17 +213,22 @@ local function shows_placeholders()
   return vim.env.TERM_PROGRAM == 'ghostty' or Kitty._placeholders == true
 end
 
---- Whether the terminal shows Unicode placeholders, for `img.virtual`. Kitty says
+--- Whether to show images through Unicode placeholders, with `img.virtual`. Kitty says
 --- so in its answer to the probe `available` makes, and Ghostty is known by
 --- `$TERM_PROGRAM`, since it does not say.
 ---
 --- Elsewhere, and where the terminal cannot be asked (before Neovim 0.12, inside
---- tmux, Ghostty over SSH), this is false. `vim.g.img_placeholders` overrides it
---- in either direction; a wrong `true` shows private-use glyphs, not an image.
+--- tmux, Ghostty over SSH), this is false. It is also false where the terminal
+--- does not report its size in pixels, such as Herdr. An image is then drawn for a
+--- guessed cell size and scaled, and a terminal that scales each row of
+--- placeholders by itself shows a seam between rows.
+---
+--- `vim.g.img_placeholders` overrides it in either direction; a wrong `true`
+--- shows private-use glyphs, not an image.
 --- @return boolean
 function M.placeholders()
   if setting 'img_placeholders' == nil then
-    if setting 'img' == false then return false end
+    if setting 'img' == false or not Tty.reports_pixels() then return false end
     Kitty.supported()
   end
   return shows_placeholders()
