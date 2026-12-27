@@ -1107,7 +1107,7 @@ describe('img on a kitty terminal', function()
     with_buf({ '1', '2', '3', '4', '5', '6', '7', '8' }, function()
       Terminal.with({ remote = false }, function(term)
         local win = vim.api.nvim_get_current_win()
-        ---when we don't support old versions of Neovim
+        --- @diagnostic disable-next-line: deprecated -- nvim_win_resize needs Neovim 0.13
         vim.api.nvim_win_set_height(win, 5)
         local image = Img.buffer { bufnr = 0 }
         -- Line 4 is the window's fourth row, so two of the four rows fit.
