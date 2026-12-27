@@ -34,14 +34,13 @@ tools they use, `nvl` included:
 - `nvl run test` — run the specs against the Neovim that `mise.toml` pins
 - `nvl run test:all` — run the specs against 0.10.4, 0.11.7, 0.12.6,
   0.13.0, and nightly
+- `nvl run test:coverage` — run the specs with line coverage of `lua/`
 - `nvl run --neovim <version> test` — run the specs against one
   Neovim version, which `nvl` installs first
-- `nvl run test:coverage` — run the default version's specs with line coverage
 - `nvl run ci` — `fmt:check` → `lint` → `test:all`
 
-The specs run on test.nvim's own runner, so the suite needs no Lua, luarocks,
-or busted install. Run one spec file, or narrow by case name, by invoking the
-vendored file directly:
+`nvl test` runs the specs, each file in a Neovim of its own, so the suite needs no
+Lua, luarocks, or busted install. Run one spec file, or narrow by case name, with:
 
 ```sh
 nvl run --neovim nightly test -- spec/img_spec.lua
@@ -94,12 +93,9 @@ nvl run --neovim nightly test -- --filter 'tab switch'
 - **`spec/img_viewport_spec.lua`** — child-nvim tests for real window geometry,
   the pass after each redraw, cropping on a real scroll, terminal resizes, tab switches, window placements, and
   buffer-wipe cleanup.
-- **`lua/img/vendor/test.lua`** — test.nvim (spec API, assertions, child-nvim
-  RPC harness, runner, and coverage), vendored by `nvl` from
-  `nvelope.json`. The file is generated and `nvl fmt` skips it, so change the
-  pin and run `nvl install` rather than editing it. Specs import the
-  spec API from it, i.e., `describe`, `it`, and `assert` are locals, not
-  busted globals. Its `assert.deep_equal` takes `(got, want)`.
+- **`nvl.test`** — the spec API and the assertions, which `nvl` supplies while it
+  runs the specs. `describe`, `it`, and `assert` are locals, not busted globals.
+  `assert.deep_equal` takes `(got, want)`.
 
 The canvas, PNG encoder, bitmap text, and camera math live in `canvas.nvim`.
 The combined demo lives in that repository under `examples/canvas.lua`; it uses

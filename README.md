@@ -307,6 +307,7 @@ motion-trail brightness and `fade` when the whole buffer should lose opacity.
 ```sh
 nvl run test        # the Neovim that mise.toml pins
 nvl run test:all    # 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly
+nvl run test:coverage   # the default Neovim, with line coverage of lua/
 nvl run --neovim 0.10.4 test
 nvl run fmt:check
 nvl run lint

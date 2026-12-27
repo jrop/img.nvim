@@ -1,1 +1,1 @@
-return require('img.vendor.nvl.types').generate()
+return require('nvl.types').generate()

@@ -6,7 +6,7 @@
 local Img = require 'img'
 local Kitty = require 'img.kitty'
 local Terminal = dofile 'spec/terminal.lua'
-local Test = require 'img.vendor.test'
+local Test = require 'nvl.test'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 --- @type fun(): img

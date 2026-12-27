@@ -2,13 +2,14 @@
 
 --- Two copies of img in one Neovim, as two plugins that vendor it load them.
 --- Each case runs in a child nvim, so no copy outlives its case.
-local Test = require 'img.vendor.test'
+local Test = require 'nvl.test'
 local describe, it = Test.describe, Test.it
 local before_each, after_each = Test.before_each, Test.after_each
-local Nvim, assert = Test.Nvim, Test.assert
+local assert = Test.assert
+local Nvim = require('nvl.test.neovim').Nvim
 
 describe('two copies of img', function()
-  --- @type test.Nvim
+  --- @type nvl.test.Nvim
   local nv
 
   before_each(function()

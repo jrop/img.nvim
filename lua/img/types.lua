@@ -195,7 +195,9 @@ local t = (function()
           if not rules_out(found, path) then candidates[#candidates + 1] = found end
         end
         if #candidates ~= 1 then return mismatch(problems, path, text, value) end
-        vim.list_extend(problems, candidates[1])
+        for _, problem in ipairs(candidates[1]) do
+          problems[#problems + 1] = problem
+        end
       end,
     }
   end
@@ -256,6 +258,9 @@ local t = (function()
     checker.check(value, '', problems)
     if #problems > 0 then error(report(label, problems), 3) end
   end
+
+  --- How the host of the project decodes JSON, with null as nil. It raises when the text is not JSON.
+  --- @alias nvelope.types.DecodeJson fun(text: string): unknown
 
   --- `value`, or an error that lists each mismatch and starts with `what` or else
   --- `name`.
