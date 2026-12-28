@@ -20,7 +20,7 @@ the animation.
 -- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
 -- only when it is present, so an absolute path stays absolute.
 local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
+local source = (((chunk ~= nil or nil) and chunk.source) or ''):gsub('^@', '')
 local root = vim.fn.fnamemodify(source, ':p:h:h')
 if root ~= '' then
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
@@ -87,7 +87,7 @@ local function paint_badge()
   -- Stopping the timer on wipe does not cancel a frame it already scheduled, so
   -- that frame can run after the window is gone.
   if not vim.api.nvim_win_is_valid(win) then return end
-  frame = frame + 1
+  frame = frame + (1)
   local phase = frame / 10
   local bytes = pixels(BADGE, BADGE, function(x, y)
     local dx, dy = x - BADGE / 2, y - BADGE / 2

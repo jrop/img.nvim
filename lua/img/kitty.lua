@@ -179,7 +179,7 @@ local function apc(control, payload)
   for key, value in pairs(control) do
     table.insert(keys, key .. '=' .. value)
   end
-  return '\027_G' .. table.concat(keys, ',') .. (payload and ';' .. payload or '') .. '\027\\'
+  return '\027_G' .. table.concat(keys, ',') .. (((payload) and {';' .. payload} or {''})[1]) .. '\027\\'
 end
 
 --- Every copy of img, and any other program on the terminal, shares the
@@ -194,7 +194,7 @@ end
 --- A fresh image id.
 --- @return integer
 function M.new_id()
-  next_id = next_id + 1
+  next_id = next_id + (1)
   return next_id
 end
 
@@ -207,8 +207,8 @@ local function send_base64(control, bytes)
   local data = vim.base64.encode(bytes)
   for at = 1, #data, CHUNK do
     -- Only the first chunk carries the keys; each chunk says whether more follow.
-    local keys = at == 1 and control or {}
-    keys.m = at + CHUNK <= #data and 1 or 0
+    local keys = ((at == 1) and {control} or {{}})[1]
+    keys.m = ((at + CHUNK <= #data) and {1} or {0})[1]
     write(apc(keys, data:sub(at, at + CHUNK - 1)))
   end
 end
@@ -252,7 +252,7 @@ function M.transmit(id, source)
   end
 
   local files = M._reads_files
-  if files == nil then files = local_terminal() end
+  files = (function(__nvl_value) if __nvl_value == nil then return (local_terminal()) end return __nvl_value end)(files)
   if not files then
     control.t = 'd'
     -- PNG and file sources are compressed already, but raw pixels would cross
@@ -303,7 +303,7 @@ function M.put(id, placement, slot, zindex)
   -- `C=1` keeps the terminal from moving it past the image in between. Inside
   -- tmux the cursor move reaches the outer terminal, so it counts from there.
   local p = tmux_pane()
-  local row, col = slot.row + (p and p.row or 0), slot.col + (p and p.col or 0)
+  local row, col = slot.row + (((p ~= nil or nil) and p.row) or 0), slot.col + (((p ~= nil or nil) and p.col) or 0)
   write(('\0277\027[%d;%dH%s\0278'):format(row, col, apc(control)))
 end
 

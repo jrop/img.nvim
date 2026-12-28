@@ -23,7 +23,7 @@ window (:q) or deleting the buffer (:bd) removes it, and so does running
 -- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
 -- only when it is present, so an absolute path stays absolute.
 local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
+local source = (((chunk ~= nil or nil) and chunk.source) or ''):gsub('^@', '')
 local root = vim.fn.fnamemodify(source, ':p:h:h')
 if root ~= '' then
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
@@ -90,8 +90,7 @@ local function palette()
     text = pixel(channels(normal.fg or 0xc0c0c0)),
     background = pixel(r, g, b),
     band = pixel(band_r, band_g, band_b),
-    cursor = cursor_bg and pixel(channels(cursor_bg))
-      or pixel(toward_white(band_r), toward_white(band_g), toward_white(band_b)),
+    cursor = ((cursor_bg) and {pixel(channels(cursor_bg))} or {pixel(toward_white(band_r), toward_white(band_g), toward_white(band_b))})[1],
   }
 end
 
@@ -127,8 +126,8 @@ local function character_pixels(buf, text)
     -- A node that ends a line ends at column 0 of the next, which paints nothing.
     for row = start_row, end_row do
       local cells = pixels[row] or {}
-      local first = row == start_row and start_col or 0
-      local last = row == end_row and end_col - 1 or MAP_CHARS - 1
+      local first = ((row == start_row) and {start_col} or {0})[1]
+      local last = ((row == end_row) and {end_col - 1} or {MAP_CHARS - 1})[1]
       for col = first, last do
         if color and cells[col] then cells[col] = color end
       end

@@ -67,7 +67,7 @@ local clears = 0
 -- pass that goes with it, come after this count goes up.
 vim.api.nvim_create_autocmd('VimResized', {
   group = GROUP,
-  callback = function() clears = clears + 1 end,
+  callback = function() clears = clears + (1) end,
 })
 
 --- Virtual images replaced by new pixels, which the caller's text named until
@@ -366,11 +366,8 @@ function Image:_project(screen)
     end
   end
   local upload = self.upload
-  local current = upload
-    and upload.clears == clears
-    and Source.same(upload.source, source)
-    and upload
-    or nil
+  local current =
+    ((upload and upload.clears == clears and Source.same(upload.source, source)) and {upload} or {nil})[1]
   if next(slots) == nil then
     -- Keep pixels that are still current, so scrolling back needs only a put.
     if current then
@@ -386,7 +383,7 @@ function Image:_project(screen)
   -- frame with nothing there, which reads as a flicker on every animated frame.
   local replaced --- @type integer?
   if not current then
-    replaced = upload and upload.id
+    replaced = ((upload ~= nil or nil) and upload.id)
     current = { id = Kitty.new_id(), source = source, clears = clears }
     self.upload = current
     Kitty.transmit(current.id, source)
@@ -404,7 +401,7 @@ function Image:_project(screen)
   -- visible placements with them.
   for key, slot in pairs(slots) do
     if not self.placements[key] then
-      self.next_placement = self.next_placement + 1
+      do local __nvl_object = self; __nvl_object.next_placement = __nvl_object.next_placement + (1) end
       self.placements[key] = self.next_placement
     end
     Kitty.put(current.id, self.placements[key], slot, self.zindex)
@@ -464,7 +461,7 @@ function Image:_pin(row, col)
   if row == nil or col == nil then error('img: place a buffer image with both row and col', 4) end
   local bufnr = self.bufnr --[[@as integer]]
   local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1] or ''
-  local own = self.mark and self.mark.ns == PIN and self.mark.id or nil
+  local own = ((self.mark and self.mark.ns == PIN) and {self.mark.id} or {nil})[1]
   local id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
   self.mark = { bufnr = bufnr, ns = PIN, id = id }
 end

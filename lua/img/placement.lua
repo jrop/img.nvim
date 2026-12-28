@@ -126,7 +126,7 @@ local function floats_above(wins, zindex)
         --- @type string|string[]|nil
         local char = border[i]
         if type(char) == 'table' then char = char[1] end
-        return (char and char ~= '') and 1 or 0
+        return (((char and char ~= '')) and {1} or {0})[1]
       end
       table.insert(covers, {
         row = info.winrow,
@@ -285,7 +285,7 @@ end
 --- @return integer?
 local function rows_below_top(winid, topline, row, height)
   local top = topline - 1
-  if row >= top then return row == top and 0 or text_rows(winid, top, row - 1) end
+  if row >= top then return ((row == top) and {0} or {text_rows(winid, top, row - 1)})[1] end
   local near = math.max(row, top - height)
   local rows = text_rows(winid, near, top - 1)
   if rows >= height then return nil end
@@ -371,8 +371,8 @@ local function editor(box, screen)
   local grid = {
     row = 1,
     col = 1,
-    width = ui and ui.width or vim.o.columns,
-    height = ui and ui.height or vim.o.lines,
+    width = ((ui ~= nil or nil) and ui.width) or vim.o.columns,
+    height = ((ui ~= nil or nil) and ui.height) or vim.o.lines,
   }
   local rect = { row = box.row + 1, col = box.col + 1, width = box.width, height = box.height }
   -- An editor image belongs to no window, so every float stacks above it.

@@ -23,7 +23,7 @@ ffi.cdef [[
 ]]
 
 -- The request number differs per platform; BSD-derived systems share macOS's.
-local TIOCGWINSZ = ffi.os == 'Linux' and 0x5413 or 0x40087468
+local TIOCGWINSZ = ((ffi.os == 'Linux') and {0x5413} or {0x40087468})[1]
 
 --- `img_winsize`, as the type checker should see it.
 --- @class img.tty.Winsize
