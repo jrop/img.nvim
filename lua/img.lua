@@ -11,13 +11,13 @@
 --- tabpage must have its placement deleted, and callers should not have to
 --- reimplement that bookkeeping.
 --- @class img
-local M = {}
+const M = {}
 
-local Kitty = require 'img.kitty'
-local Placements = require 'img.placement'
-local Source = require 'img.source'
-local Tty = require 'img.tty'
-local types = require 'img.types'
+const Kitty = require 'img.kitty'
+const Placements = require 'img.placement'
+const Source = require 'img.source'
+const Tty = require 'img.tty'
+const types = require 'img.types'
 
 M.png = Source.png
 M.rgba = Source.rgba
@@ -25,19 +25,19 @@ M.file = Source.file
 
 --- Every image not yet deleted, which the pass after each redraw projects.
 --- @type table<img.Image, true>
-local live = {}
+const live = {}
 
-local PIN = vim.api.nvim_create_namespace ''
+const PIN = vim.api.nvim_create_namespace ''
 
 -- Each plugin that vendors img loads its own copy, and creating an augroup by a
 -- name another copy uses would clear that copy's handlers. An anonymous
 -- namespace's id is unique in the session, so it makes this copy's group so too.
-local LAYOUT = vim.api.nvim_create_namespace ''
-local GROUP = vim.api.nvim_create_augroup('img.' .. LAYOUT, {})
+const LAYOUT = vim.api.nvim_create_namespace ''
+const GROUP = vim.api.nvim_create_augroup('img.' .. LAYOUT, {})
 
 --- The placement id of the virtual placement that keeps an upload's pixels. A
 --- visible placement counts up from 1 and never reaches it.
-local KEEPALIVE = 0xFFFFFFFF
+const KEEPALIVE = 0xFFFFFFFF
 
 -- Images must go with Neovim, but on exit the window and buffer events that
 -- delete them do not fire for every window and buffer. Outside tmux, the
@@ -67,7 +67,7 @@ local clears = 0
 -- pass that goes with it, come after this count goes up.
 vim.api.nvim_create_autocmd('VimResized', {
   group = GROUP,
-  callback = function() clears = clears + 1 end,
+  callback = || -> do clears += 1 end,
 })
 
 --- Virtual images replaced by new pixels, which the caller's text named until
@@ -76,7 +76,7 @@ vim.api.nvim_create_autocmd('VimResized', {
 local replaced_virtual = {}
 
 local function after_redraw()
-  local screen = Placements.screen()
+  const screen = Placements.screen()
   for image in pairs(live) do
     image:_project(screen)
   end
@@ -165,7 +165,7 @@ vim.api.nvim_set_decoration_provider(LAYOUT, {
 --- @field private alive boolean
 --- @field private buffer_autocmd_id? integer
 --- @field private window_autocmd_id? integer
-local Image = {}
+const Image = {}
 Image.__index = Image
 
 --- A user setting that turns a feature on or off, where nil means "find out".
@@ -185,9 +185,9 @@ local function setting(name) return types.check(vim.g[name], 'img.Setting', 'vim
 --- asking, e.g. for a terminal that answers the probe and then draws nothing.
 --- @return boolean
 function M.available()
-  local enabled = setting 'img'
+  const enabled = setting 'img'
   if enabled == false then return false end
-  local supported = Kitty.supported()
+  const supported = Kitty.supported()
   if supported ~= nil then return supported end
   if enabled == nil and not M._warned then
     M._warned = true
@@ -208,7 +208,7 @@ M._warned = false
 --- known already, without asking it.
 --- @return boolean
 local function shows_placeholders()
-  local placeholders = setting 'img_placeholders'
+  const placeholders = setting 'img_placeholders'
   if placeholders ~= nil then return placeholders end
   return vim.env.TERM_PROGRAM == 'ghostty' or Kitty._placeholders == true
 end
@@ -260,7 +260,7 @@ end
 --- @param win? integer
 --- @return img.Image
 local function new(placement, bufnr, win)
-  local self = setmetatable({
+  const self = setmetatable({
     placement = placement,
     bufnr = bufnr,
     win = win,
@@ -337,17 +337,17 @@ end
 --- @param screen img.Screen
 function Image:_project(screen)
   if not self.alive then return end
-  local row, col = self:_cell()
+  const row, col = self:_cell()
 
   -- Nothing to paint, or no complete box yet: remove whatever is on screen.
-  local source = self.source
+  const source = self.source
   if not source or row == nil or col == nil or self.width == nil or self.height == nil then
     self:_remove_all()
     return
   end
 
   --- @type img.Box
-  local box = {
+  const box = {
     bufnr = self.bufnr,
     win = self.win,
     row = row,
@@ -359,18 +359,15 @@ function Image:_project(screen)
   }
   -- Key each slot by where it is and its place there, so a slot that stays
   -- keeps its placement from one projection to the next.
-  local slots = {} --- @type table<string, img.Slot>
+  const slots = {} --- @type table<string, img.Slot>
   for where, pieces in pairs(self.placement(box, screen)) do
     for i, piece in ipairs(pieces) do
       slots[where .. ':' .. i] = piece
     end
   end
-  local upload = self.upload
-  local current = upload
-    and upload.clears == clears
-    and Source.same(upload.source, source)
-    and upload
-    or nil
+  const upload = self.upload
+  local current =
+    upload and upload.clears == clears and Source.same(upload.source, source) ? upload : nil
   if next(slots) == nil then
     -- Keep pixels that are still current, so scrolling back needs only a put.
     if current then
@@ -386,7 +383,7 @@ function Image:_project(screen)
   -- frame with nothing there, which reads as a flicker on every animated frame.
   local replaced --- @type integer?
   if not current then
-    replaced = upload and upload.id
+    replaced = upload?.id
     current = { id = Kitty.new_id(), source = source, clears = clears }
     self.upload = current
     Kitty.transmit(current.id, source)
@@ -404,7 +401,7 @@ function Image:_project(screen)
   -- visible placements with them.
   for key, slot in pairs(slots) do
     if not self.placements[key] then
-      self.next_placement = self.next_placement + 1
+      self.next_placement += 1
       self.placements[key] = self.next_placement
     end
     Kitty.put(current.id, self.placements[key], slot, self.zindex)
@@ -447,9 +444,9 @@ end
 --- @return integer? col
 function Image:_cell()
   if self.placement ~= Placements.buffer then return self.row, self.col end
-  local mark = self.mark
+  const mark = self.mark
   if not mark then return nil, nil end
-  local pos = vim.api.nvim_buf_get_extmark_by_id(mark.bufnr, mark.ns, mark.id, {})
+  const pos = vim.api.nvim_buf_get_extmark_by_id(mark.bufnr, mark.ns, mark.id, {})
   return pos[1], pos[2]
 end
 
@@ -459,13 +456,13 @@ end
 --- @param row? integer
 --- @param col? integer
 function Image:_pin(row, col)
-  local now_row, now_col = self:_cell()
+  const now_row, now_col = self:_cell()
   row, col = row or now_row, col or now_col
   if row == nil or col == nil then error('img: place a buffer image with both row and col', 4) end
-  local bufnr = self.bufnr --[[@as integer]]
-  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1] or ''
-  local own = self.mark and self.mark.ns == PIN and self.mark.id or nil
-  local id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
+  const bufnr = self.bufnr --[[@as integer]]
+  const line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1] or ''
+  const own = self.mark and self.mark.ns == PIN ? self.mark.id : nil
+  const id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
   self.mark = { bufnr = bufnr, ns = PIN, id = id }
 end
 
@@ -473,7 +470,7 @@ end
 --- Follow the caller's extmark in place of the library's own.
 --- @param extmark { ns: integer, id: integer }
 function Image:_follow(extmark)
-  local bufnr = self.bufnr --[[@as integer]]
+  const bufnr = self.bufnr --[[@as integer]]
   if not vim.api.nvim_buf_get_extmark_by_id(bufnr, extmark.ns, extmark.id, {})[1] then
     error(
       ('img: buffer %d has no extmark %d in namespace %d'):format(bufnr, extmark.id, extmark.ns),
@@ -487,7 +484,7 @@ end
 --- @private
 --- Stop following the extmark, and delete it when it is the library's own.
 function Image:_unmark()
-  local mark = self.mark
+  const mark = self.mark
   if not mark then return end
   self.mark = nil
   if mark.ns == PIN then vim.api.nvim_buf_del_extmark(mark.bufnr, PIN, mark.id) end
@@ -522,7 +519,7 @@ function Image:_attach()
   if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
     self.buffer_autocmd_id = vim.api.nvim_create_autocmd(
       { 'BufDelete', 'BufUnload', 'BufWipeout' },
-      { buffer = self.bufnr, callback = function() self:delete() end }
+      { buffer = self.bufnr, callback = || -> do self:delete() end }
     )
   end
 
@@ -531,7 +528,7 @@ function Image:_attach()
   if self.win and vim.api.nvim_win_is_valid(self.win) then
     self.window_autocmd_id = vim.api.nvim_create_autocmd('WinClosed', {
       pattern = tostring(self.win),
-      callback = function() self:delete() end,
+      callback = || -> do self:delete() end,
     })
   end
 end
@@ -574,7 +571,7 @@ M.VIRTUAL_MAX = Kitty.VIRTUAL_MAX
 --- @field private source img.Source
 --- @field private cols integer
 --- @field private rows integer
-local Virtual = {}
+const Virtual = {}
 Virtual.__index = Virtual
 
 --- @param cols integer
@@ -598,8 +595,8 @@ end
 function M.virtual(opts)
   types.check(opts, 'img.VirtualOpts', 'img.virtual opts')
   check_box(opts.cols, opts.rows)
-  local id = Kitty.new_id()
-  local self = setmetatable(
+  const id = Kitty.new_id()
+  const self = setmetatable(
     { id = id, fg = id % 2 ^ 24, source = opts.src, cols = opts.cols, rows = opts.rows },
     Virtual
   )
@@ -623,7 +620,7 @@ end
 --- @param opts img.VirtualUpdateOpts
 function Virtual:update(opts)
   types.check(opts, 'img.VirtualUpdateOpts', 'virtual:update opts')
-  local cols, rows = opts.cols or self.cols, opts.rows or self.rows
+  const cols, rows = opts.cols or self.cols, opts.rows or self.rows
   check_box(cols, rows)
   local src = opts.src
   if src and Source.same(src, self.source) then src = nil end

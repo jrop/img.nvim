@@ -304,6 +304,10 @@ motion-trail brightness and `fade` when the whole buffer should lose opacity.
 
 ## Development
 
+The source is on the branch `src`, and `master` holds the releases. The source
+needs Neovim 0.13 or later, and a release does not. After a
+clone, `nvl install` makes the files that git ignores.
+
 ```sh
 nvl run test        # the Neovim that mise.toml pins
 nvl run test:all    # 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly

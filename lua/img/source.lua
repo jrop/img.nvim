@@ -3,7 +3,7 @@
 --- A source knows its pixel size because cropping needs it: the terminal crops
 --- in source pixels, while placement works in screen cells.
 
-local M = {}
+const M = {}
 
 --- Pixels held in memory.
 --- @class img.Source.Bytes
@@ -33,7 +33,7 @@ local function be32(s, at)
   return value
 end
 
-local PNG_SIGNATURE = '\137PNG\r\n\26\n'
+const PNG_SIGNATURE = '\137PNG\r\n\26\n'
 
 --- The pixel size from a PNG's first 24 bytes: the signature, then the IHDR
 --- chunk, which the format requires to come first.
@@ -51,7 +51,7 @@ end
 --- @param bytes string
 --- @return img.Source.Bytes
 function M.png(bytes)
-  local width, height = png_size(bytes, 'img.png')
+  const width, height = png_size(bytes, 'img.png')
   return { kind = 'png', bytes = bytes, width = width, height = height }
 end
 
@@ -62,7 +62,7 @@ end
 --- @param height integer
 --- @return img.Source.Bytes
 function M.rgba(bytes, width, height)
-  local want = width * height * 4
+  const want = width * height * 4
   if #bytes ~= want then
     error(
       ('img.rgba: %d bytes is not %dx%d RGBA (%d bytes)'):format(#bytes, width, height, want),
@@ -77,13 +77,13 @@ end
 --- @param path string
 --- @return img.Source.File
 function M.file(path)
-  local f = io.open(path, 'rb')
+  const f = io.open(path, 'rb')
   if not f then error('img.file: cannot read ' .. path, 2) end
-  local header = f:read(24) or ''
+  const header = f:read(24) or ''
   f:close()
-  local width, height = png_size(header, 'img.file')
-  local stat = assert(vim.uv.fs_stat(path))
-  local stamp = ('%d.%d:%d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
+  const width, height = png_size(header, 'img.file')
+  const stat = assert(vim.uv.fs_stat(path))
+  const stamp = ('%d.%d:%d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
   return { kind = 'file', path = path, width = width, height = height, stamp = stamp }
 end
 

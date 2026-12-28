@@ -1,1 +1,3 @@
 *.aider*
+nvelope.local.json
+/lua/img/types.lua

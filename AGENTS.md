@@ -47,6 +47,26 @@ nvl run --neovim nightly test -- spec/img_spec.lua
 nvl run --neovim nightly test -- --filter 'tab switch'
 ```
 
+## Branches and releases
+
+- `src` holds what people write. Work there, and open pull requests against it.
+- Git ignores what `nvl` makes, i.e., `lua/img/types.lua`. Run
+  `nvl install` after a clone, a pull, or a switch of branches.
+- `master` holds the releases, which is what users install. Each of its commits is
+  a complete copy that `nvl publish` makes: Lua 5.1, with the vendored and generated
+  files, and without the specs. Never commit to it by hand.
+- The source uses syntax that only the LuaJIT of Neovim 0.13 and later loads: `const`,
+  `?.`, `??`, `continue`, `+=`, ternaries (`a ? b : c`), and short functions (`x -> x.id`).
+  A release is plain Lua, so `nvl run test:all` tests that on the older versions, with
+  `--lower`. Three rules are easy to miss:
+  - Nothing below a `const` in its block can declare its name again, not even a
+    parameter. If something does, keep the `local`.
+  - A short function returns its value. Write `|| -> do close() end` for a callback of
+    one statement that must return nothing, and `function` for a longer one.
+  - A method call in the middle of a ternary needs parentheses: `a ? (b:c()) : d`.
+- `nvl publish <version> --dry-run` shows a release, and without `--dry-run` makes the
+  commit and its tags. It does not push. Only the maintainer releases.
+
 ## Architecture
 
 - **`lua/img.lua`** — placement facade: `available`, `cell_size`, `png`, `rgba`, `file`,

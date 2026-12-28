@@ -22,14 +22,14 @@ window (:q) or deleting the buffer (:bd) removes it, and so does running
 -- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
 -- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
 -- only when it is present, so an absolute path stays absolute.
-local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
-local root = vim.fn.fnamemodify(source, ':p:h:h')
+const chunk = debug.getinfo(1, 'S')
+const source = (chunk?.source or ''):gsub('^@', '')
+const root = vim.fn.fnamemodify(source, ':p:h:h')
 if root ~= '' then
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
 end
 
-local Img = require 'img'
+const Img = require 'img'
 
 if not Img.available() then
   vim.notify('examples/minimap.lua needs a terminal with kitty graphics', vim.log.levels.WARN)
@@ -37,9 +37,9 @@ if not Img.available() then
 end
 
 -- The map is this many cells wide; its height follows the window.
-local MAP_COLS = 14
+const MAP_COLS = 14
 -- Wider lines are cut off, which keeps the map's pixels from getting too thin.
-local MAP_CHARS = 100
+const MAP_CHARS = 100
 
 --------------------------------------------------------------------------------
 -- Colors, each as the 4-byte RGBA pixel the map is built from
@@ -63,7 +63,7 @@ end
 --- @param name string
 --- @return string?
 local function fg_pixel(name)
-  local fg = vim.api.nvim_get_hl(0, { name = name, link = false }).fg
+  const fg = vim.api.nvim_get_hl(0, { name = name, link = false }).fg
   return fg and pixel(channels(fg))
 end
 
@@ -80,18 +80,19 @@ local function toward_white(c) return c + math.floor((255 - c) * 0.18) end
 
 --- @return Palette
 local function palette()
-  local normal = vim.api.nvim_get_hl(0, { name = 'Normal', link = false })
-  local r, g, b = channels(normal.bg or 0x1e1e2e)
-  local band_r, band_g, band_b = toward_white(r), toward_white(g), toward_white(b)
+  const normal = vim.api.nvim_get_hl(0, { name = 'Normal', link = false })
+  const r, g, b = channels(normal.bg or 0x1e1e2e)
+  const band_r, band_g, band_b = toward_white(r), toward_white(g), toward_white(b)
   -- A colorscheme can mark the cursor line without a background, e.g. with an
   -- underline; then lighten the band once more so the line still stands out.
-  local cursor_bg = vim.api.nvim_get_hl(0, { name = 'CursorLine', link = false }).bg
+  const cursor_bg = vim.api.nvim_get_hl(0, { name = 'CursorLine', link = false }).bg
   return {
     text = pixel(channels(normal.fg or 0xc0c0c0)),
     background = pixel(r, g, b),
     band = pixel(band_r, band_g, band_b),
-    cursor = cursor_bg and pixel(channels(cursor_bg))
-      or pixel(toward_white(band_r), toward_white(band_g), toward_white(band_b)),
+    cursor = cursor_bg
+      ? pixel(channels(cursor_bg))
+      : pixel(toward_white(band_r), toward_white(band_g), toward_white(band_b)),
   }
 end
 
@@ -109,26 +110,26 @@ end
 --- @param text string The pixel of a character no capture colors.
 --- @return table<integer, table<integer, string>>
 local function character_pixels(buf, text)
-  local pixels = {} --- @type table<integer, table<integer, string>>
+  const pixels = {} --- @type table<integer, table<integer, string>>
   for row, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    local cells = {}
+    const cells = {}
     for col = 1, math.min(#line, MAP_CHARS) do
       if not line:sub(col, col):match '%s' then cells[col - 1] = text end
     end
     pixels[row - 1] = cells
   end
 
-  local tree = assert(assert(assert(vim.treesitter.get_parser(buf, 'lua')):parse())[1])
-  local query = assert(vim.treesitter.query.get('lua', 'highlights'))
+  const tree = assert(assert(assert(vim.treesitter.get_parser(buf, 'lua')):parse())[1])
+  const query = assert(vim.treesitter.query.get('lua', 'highlights'))
   for id, node in query:iter_captures(tree:root(), buf) do
-    local name = assert(query.captures[id])
-    local color = fg_pixel('@' .. name .. '.lua') or fg_pixel('@' .. name)
-    local start_row, start_col, end_row, end_col = node:range()
+    const name = assert(query.captures[id])
+    const color = fg_pixel('@' .. name .. '.lua') or fg_pixel('@' .. name)
+    const start_row, start_col, end_row, end_col = node:range()
     -- A node that ends a line ends at column 0 of the next, which paints nothing.
     for row = start_row, end_row do
-      local cells = pixels[row] or {}
-      local first = row == start_row and start_col or 0
-      local last = row == end_row and end_col - 1 or MAP_CHARS - 1
+      const cells = pixels[row] or {}
+      const first = row == start_row ? start_col : 0
+      const last = row == end_row ? end_col - 1 : MAP_CHARS - 1
       for col = first, last do
         if color and cells[col] then cells[col] = color end
       end
@@ -145,9 +146,9 @@ end
 --- @param cursor integer
 --- @return img.Source.Bytes
 local function minimap(buf, top, bottom, cursor)
-  local colors = palette()
-  local pixels = character_pixels(buf, colors.text)
-  local rows = {}
+  const colors = palette()
+  const pixels = character_pixels(buf, colors.text)
+  const rows = {}
   for row = 0, vim.api.nvim_buf_line_count(buf) - 1 do
     local fill = colors.background
     if row == cursor then
@@ -155,13 +156,13 @@ local function minimap(buf, top, bottom, cursor)
     elseif row >= top and row <= bottom then
       fill = colors.band
     end
-    local cells = assert(pixels[row])
-    local line = {}
+    const cells = assert(pixels[row])
+    const line = {}
     for col = 0, MAP_CHARS - 1 do
       line[col + 1] = cells[col] or fill
     end
     -- Two pixel rows per line keep a short file from looking squashed.
-    local bytes = table.concat(line)
+    const bytes = table.concat(line)
     rows[#rows + 1] = bytes
     rows[#rows + 1] = bytes
   end
@@ -175,15 +176,15 @@ end
 -- Running the example again starts a new map, so remove the one before it.
 if _G.img_example_minimap_stop then _G.img_example_minimap_stop() end
 
-local buf = vim.api.nvim_get_current_buf()
-local win = vim.api.nvim_get_current_win()
-local map = Img.window { win = win }
-local redraws = vim.api.nvim_create_namespace 'img.example.minimap'
+const buf = vim.api.nvim_get_current_buf()
+const win = vim.api.nvim_get_current_win()
+const map = Img.window { win = win }
+const redraws = vim.api.nvim_create_namespace 'img.example.minimap'
 
 -- What the map last showed: the text's version, the lines in view, and the
 -- window's size and text columns. Most redraws (a cursor move) change none.
 local shown = ''
-local group = vim.api.nvim_create_augroup('img.example.minimap', {})
+const group = vim.api.nvim_create_augroup('img.example.minimap', {})
 
 local stopped = false
 
@@ -210,9 +211,9 @@ local function draw()
     return stop()
   end
 
-  local info = assert(vim.fn.getwininfo(win)[1])
-  local cursor = vim.api.nvim_win_get_cursor(win)[1] - 1
-  local state = table.concat({
+  const info = assert(vim.fn.getwininfo(win)[1])
+  const cursor = vim.api.nvim_win_get_cursor(win)[1] - 1
+  const state = table.concat({
     vim.api.nvim_buf_get_changedtick(buf),
     cursor,
     info.topline,
@@ -224,7 +225,7 @@ local function draw()
   if state == shown then return end
   shown = state
 
-  local text_width = info.width - info.textoff
+  const text_width = info.width - info.textoff
   map:update {
     src = minimap(buf, info.topline - 1, info.botline - 1, cursor),
     row = 0,

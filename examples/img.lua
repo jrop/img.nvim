@@ -19,14 +19,14 @@ the animation.
 -- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
 -- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
 -- only when it is present, so an absolute path stays absolute.
-local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
-local root = vim.fn.fnamemodify(source, ':p:h:h')
+const chunk = debug.getinfo(1, 'S')
+const source = (chunk?.source or ''):gsub('^@', '')
+const root = vim.fn.fnamemodify(source, ':p:h:h')
 if root ~= '' then
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
 end
 
-local Img = require 'img'
+const Img = require 'img'
 
 -- A terminal without the protocol ignores every message, which would leave an
 -- empty buffer with no explanation.
@@ -41,20 +41,20 @@ end
 --- @param shade fun(x: integer, y: integer): integer, integer, integer
 --- @return string
 local function pixels(width, height, shade)
-  local out = {}
+  const out = {}
   for y = 0, height - 1 do
     for x = 0, width - 1 do
-      local r, g, b = shade(x, y)
+      const r, g, b = shade(x, y)
       out[#out + 1] = string.char(r, g, b, 255)
     end
   end
   return table.concat(out)
 end
 
-local IMAGE_ROWS, IMAGE_COLS = 8, 32
+const IMAGE_ROWS, IMAGE_COLS = 8, 32
 
 -- The image covers blank lines, so the text above and below it stays readable.
-local lines = { 'img.nvim example: scroll with <C-e> / <C-y>', '' }
+const lines = { 'img.nvim example: scroll with <C-e> / <C-y>', '' }
 for _ = 1, IMAGE_ROWS do
   lines[#lines + 1] = ''
 end
@@ -62,14 +62,14 @@ for i = 1, 60 do
   lines[#lines + 1] = ('filler line %d'):format(i)
 end
 
-local buf = vim.api.nvim_create_buf(false, true)
+const buf = vim.api.nvim_create_buf(false, true)
 vim.bo[buf].bufhidden = 'wipe'
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 vim.cmd.tabnew()
 vim.api.nvim_set_current_buf(buf)
-local win = vim.api.nvim_get_current_win()
+const win = vim.api.nvim_get_current_win()
 
-local gradient = Img.buffer { bufnr = buf }
+const gradient = Img.buffer { bufnr = buf }
 gradient:update {
   src = Img.rgba(pixels(256, 128, function(x, y) return x, y * 2, 255 - x end), 256, 128),
   row = 2,
@@ -78,8 +78,8 @@ gradient:update {
   height = IMAGE_ROWS,
 }
 
-local BADGE = 32
-local badge = Img.window { win = win, bufnr = buf }
+const BADGE = 32
+const badge = Img.window { win = win, bufnr = buf }
 local frame = 0
 
 --- Paint the badge's next frame: a ring whose color turns with the frame count.
@@ -87,19 +87,19 @@ local function paint_badge()
   -- Stopping the timer on wipe does not cancel a frame it already scheduled, so
   -- that frame can run after the window is gone.
   if not vim.api.nvim_win_is_valid(win) then return end
-  frame = frame + 1
-  local phase = frame / 10
-  local bytes = pixels(BADGE, BADGE, function(x, y)
-    local dx, dy = x - BADGE / 2, y - BADGE / 2
-    local inside = math.abs(math.sqrt(dx * dx + dy * dy) - BADGE / 3) < 4
+  frame += 1
+  const phase = frame / 10
+  const bytes = pixels(BADGE, BADGE, function(x, y)
+    const dx, dy = x - BADGE / 2, y - BADGE / 2
+    const inside = math.abs(math.sqrt(dx * dx + dy * dy) - BADGE / 3) < 4
     if not inside then return 20, 20, 30 end
-    local angle = math.atan2(dy, dx) + phase
+    const angle = math.atan2(dy, dx) + phase
     return math.floor(127 + 127 * math.sin(angle)),
       math.floor(127 + 127 * math.sin(angle + 2.1)),
       math.floor(127 + 127 * math.sin(angle + 4.2))
   end)
-  local info = assert(vim.fn.getwininfo(win)[1])
-  local text_width = info.width - info.textoff
+  const info = assert(vim.fn.getwininfo(win)[1])
+  const text_width = info.width - info.textoff
   badge:update {
     src = Img.rgba(bytes, BADGE, BADGE),
     row = 0,
@@ -111,7 +111,7 @@ local function paint_badge()
 end
 
 paint_badge()
-local timer = assert(vim.uv.new_timer())
+const timer = assert(vim.uv.new_timer())
 timer:start(100, 100, vim.schedule_wrap(paint_badge))
 
 -- Both images delete themselves when the buffer goes away; the timer does not.

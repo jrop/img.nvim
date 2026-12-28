@@ -13,7 +13,7 @@
 --- With `under_floats`, the floats above the box are left out too, so one box
 --- can occupy several slots in one window.
 
-local M = {}
+const M = {}
 
 --- One concrete placement on the terminal grid, and the part of the source it
 --- shows.
@@ -56,10 +56,10 @@ local function round(v) return math.floor(v + 0.5) end
 --- @param b img.Rect
 --- @return img.Rect?
 local function intersect(a, b)
-  local top = math.max(a.row, b.row)
-  local bottom = math.min(a.row + a.height, b.row + b.height)
-  local left = math.max(a.col, b.col)
-  local right = math.min(a.col + a.width, b.col + b.width)
+  const top = math.max(a.row, b.row)
+  const bottom = math.min(a.row + a.height, b.row + b.height)
+  const left = math.max(a.col, b.col)
+  const right = math.min(a.col + a.width, b.col + b.width)
   if bottom <= top or right <= left then return nil end
   return { row = top, col = left, width = right - left, height = bottom - top }
 end
@@ -70,11 +70,11 @@ end
 --- @param hole img.Rect
 --- @return img.Rect[]
 local function subtract(rect, hole)
-  local shared = intersect(rect, hole)
+  const shared = intersect(rect, hole)
   if not shared then return { rect } end
-  local pieces = {}
-  local rect_bottom, rect_right = rect.row + rect.height, rect.col + rect.width
-  local shared_bottom, shared_right = shared.row + shared.height, shared.col + shared.width
+  const pieces = {}
+  const rect_bottom, rect_right = rect.row + rect.height, rect.col + rect.width
+  const shared_bottom, shared_right = shared.row + shared.height, shared.col + shared.width
   if rect.row < shared.row then
     table.insert(
       pieces,
@@ -112,21 +112,21 @@ end
 --- @param zindex integer
 --- @return img.Rect[]
 local function floats_above(wins, zindex)
-  local covers = {}
+  const covers = {}
   for _, win in ipairs(wins) do
-    local config = vim.api.nvim_win_get_config(win)
+    const config = vim.api.nvim_win_get_config(win)
     if config.relative ~= '' and not config.hide and (config.zindex or 0) > zindex then
-      local info = assert(vim.fn.getwininfo(win)[1])
+      const info = assert(vim.fn.getwininfo(win)[1])
       -- getwininfo() places the window at its outer corner but sizes only its
       -- text, so add the border's sides back. The border lists 8 characters
       -- clockwise from the top-left corner, so 2, 4, 6, and 8 are the top,
       -- right, bottom, and left sides; a side is drawn unless it is empty.
-      local border = config.border or {}
+      const border = config.border or {}
       local function side(i)
         --- @type string|string[]|nil
         local char = border[i]
         if type(char) == 'table' then char = char[1] end
-        return (char and char ~= '') and 1 or 0
+        return (char and char ~= '') ? 1 : 0
       end
       table.insert(covers, {
         row = info.winrow,
@@ -160,13 +160,13 @@ local function read_view(winid)
   -- scrolled into view from below would read as invisible (row 0). line('w$')
   -- runs validate_botline_win(), which recomputes it without moving the view,
   -- and it gives the last line in view.
-  local lastline = vim.fn.line('w$', winid)
-  local info = vim.fn.getwininfo(winid)[1]
+  const lastline = vim.fn.line('w$', winid)
+  const info = vim.fn.getwininfo(winid)[1]
   if not info then return nil end
   -- getwininfo() only reports leftcol from 0.11 on.
   --- @type vim.fn.winsaveview.ret
-  local saved = vim.api.nvim_win_call(winid, vim.fn.winsaveview)
-  local origin = vim.fn.screenpos(winid, saved.topline, saved.leftcol + 1)
+  const saved = vim.api.nvim_win_call(winid, vim.fn.winsaveview)
+  const origin = vim.fn.screenpos(winid, saved.topline, saved.leftcol + 1)
   if origin.row == 0 then return nil end
   return {
     region = {
@@ -189,7 +189,7 @@ end
 --- @field wins integer[] The current tabpage's windows.
 --- @field private views table<integer, img.View|false>
 --- @field private covers table<integer, img.Rect[]>
-local Screen = {}
+const Screen = {}
 Screen.__index = Screen
 
 --- A snapshot of the screen as it is now. It goes stale as soon as the layout
@@ -213,7 +213,7 @@ end
 --- @param zindex integer
 --- @return img.Rect[]
 function Screen:floats_above(zindex)
-  local covers = self.covers[zindex] or floats_above(self.wins, zindex)
+  const covers = self.covers[zindex] or floats_above(self.wins, zindex)
   self.covers[zindex] = covers
   return covers
 end
@@ -231,24 +231,24 @@ end
 --- @param screen img.Screen
 --- @return img.Slot[]
 local function clip(box, rect, region, zindex, screen)
-  local visible = intersect(rect, region)
+  const visible = intersect(rect, region)
   if not visible then return {} end
   local pieces = { visible }
   for _, cover in ipairs(box.under_floats and screen:floats_above(zindex) or {}) do
-    local uncovered = {}
+    const uncovered = {}
     for _, piece in ipairs(pieces) do
       vim.list_extend(uncovered, subtract(piece, cover))
     end
     pieces = uncovered
   end
 
-  local px_per_col = box.source.width / rect.width
-  local px_per_row = box.source.height / rect.height
+  const px_per_col = box.source.width / rect.width
+  const px_per_row = box.source.height / rect.height
   return vim.tbl_map(function(piece)
-    local x0 = round((piece.col - rect.col) * px_per_col)
-    local x1 = round((piece.col + piece.width - rect.col) * px_per_col)
-    local y0 = round((piece.row - rect.row) * px_per_row)
-    local y1 = round((piece.row + piece.height - rect.row) * px_per_row)
+    const x0 = round((piece.col - rect.col) * px_per_col)
+    const x1 = round((piece.col + piece.width - rect.col) * px_per_col)
+    const y0 = round((piece.row - rect.row) * px_per_row)
+    const y1 = round((piece.row + piece.height - rect.row) * px_per_row)
     return {
       row = piece.row,
       col = piece.col,
@@ -284,9 +284,9 @@ end
 --- @param height integer
 --- @return integer?
 local function rows_below_top(winid, topline, row, height)
-  local top = topline - 1
-  if row >= top then return row == top and 0 or text_rows(winid, top, row - 1) end
-  local near = math.max(row, top - height)
+  const top = topline - 1
+  if row >= top then return row == top ? 0 : text_rows(winid, top, row - 1) end
+  const near = math.max(row, top - height)
   local rows = text_rows(winid, near, top - 1)
   if rows >= height then return nil end
   if near > row then rows = text_rows(winid, row, top - 1) end
@@ -300,23 +300,23 @@ end
 --- @param screen img.Screen
 --- @return img.Slot[]
 local function buffer_slots(box, bufnr, winid, screen)
-  local view = screen:view(winid)
+  const view = screen:view(winid)
   -- The line after the last full one may still show its top rows.
   if not view or box.row > view.lastline then return {} end
   -- Deleting every line leaves the buffer's extmarks one row past its end.
   if box.row >= vim.api.nvim_buf_line_count(bufnr) then return {} end
 
-  local rect = { row = 0, col = 0, width = box.width, height = box.height }
-  local pos = vim.fn.screenpos(winid, box.row + 1, box.col + 1)
+  const rect = { row = 0, col = 0, width = box.width, height = box.height }
+  const pos = vim.fn.screenpos(winid, box.row + 1, box.col + 1)
   if pos.row > 0 then
     rect.row, rect.col = pos.row, pos.col
   else
     -- screenpos() only answers for a cell on screen. An anchor scrolled out of
     -- view may still have part of its image in view, so count the rows and
     -- columns between it and the window's first text cell instead.
-    local rows = rows_below_top(winid, view.topline, box.row, box.height)
+    const rows = rows_below_top(winid, view.topline, box.row, box.height)
     if not rows then return {} end
-    local line = vim.api.nvim_buf_get_lines(bufnr, box.row, box.row + 1, false)[1] or ''
+    const line = vim.api.nvim_buf_get_lines(bufnr, box.row, box.row + 1, false)[1] or ''
     rect.row = view.region.row + rows
     rect.col = view.region.col + vim.fn.strdisplaywidth(line:sub(1, box.col)) - view.leftcol
   end
@@ -328,8 +328,8 @@ end
 --- @param screen img.Screen
 --- @return table<integer, img.Slot[]>
 local function buffer(box, screen)
-  local slots = {} --- @type table<integer, img.Slot[]>
-  local bufnr = box.bufnr
+  const slots = {} --- @type table<integer, img.Slot[]>
+  const bufnr = box.bufnr
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then return slots end
 
   for _, winid in ipairs(screen.wins) do
@@ -348,12 +348,12 @@ end
 --- @param screen img.Screen
 --- @return table<integer, img.Slot[]>
 local function window(box, screen)
-  local winid = box.win
+  const winid = box.win
   if not winid or not vim.tbl_contains(screen.wins, winid) then return {} end
-  local view = screen:view(winid)
+  const view = screen:view(winid)
   if not view then return {} end
 
-  local rect = {
+  const rect = {
     row = view.region.row + box.row,
     col = view.region.col + box.col,
     width = box.width,
@@ -367,14 +367,14 @@ end
 --- @param screen img.Screen
 --- @return table<string, img.Slot[]>
 local function editor(box, screen)
-  local ui = vim.api.nvim_list_uis()[1]
-  local grid = {
+  const ui = vim.api.nvim_list_uis()[1]
+  const grid = {
     row = 1,
     col = 1,
-    width = ui and ui.width or vim.o.columns,
-    height = ui and ui.height or vim.o.lines,
+    width = ui?.width or vim.o.columns,
+    height = ui?.height or vim.o.lines,
   }
-  local rect = { row = box.row + 1, col = box.col + 1, width = box.width, height = box.height }
+  const rect = { row = box.row + 1, col = box.col + 1, width = box.width, height = box.height }
   -- An editor image belongs to no window, so every float stacks above it.
   return { editor = clip(box, rect, grid, 0, screen) }
 end

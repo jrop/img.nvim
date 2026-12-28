@@ -4,13 +4,22 @@
     "neovim"
   ],
   "name": "img",
+  "publish": {
+    "exclude": [
+      "AGENTS.md",
+      "FEATURES.md",
+      "TODO.md",
+      "mise.toml"
+    ],
+    "line": "master"
+  },
   "scripts": {
     "ci": "nvl run fmt:check && nvl run lint && nvl run test:all",
     "fmt": "nvl fmt",
     "fmt:check": "nvl fmt --check",
     "lint": "nvl check --fail-on-warnings",
     "test": "nvl build && nvl test",
-    "test:all": "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test",
+    "test:all": "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test -- --lower",
     "test:coverage": "nvl run test -- --coverage"
   }
 }

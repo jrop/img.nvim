@@ -23,6 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
-      # This fails when a tracked file no longer matches the lock.
+      # Git ignores what nvl makes. This makes it again, and fails when it does not match the lock.
       - run: nvl install --frozen
       - run: nvl run ci

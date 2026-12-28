@@ -6,9 +6,9 @@
 --- sized from the cells it covers.
 
 --- @type table
-local ffi = require 'ffi'
+const ffi = require 'ffi'
 
-local M = {}
+const M = {}
 
 -- C declarations share one namespace per Lua state, and two vendored copies
 -- of img run this file in that one state, so every declaration here must
@@ -23,7 +23,7 @@ ffi.cdef [[
 ]]
 
 -- The request number differs per platform; BSD-derived systems share macOS's.
-local TIOCGWINSZ = ffi.os == 'Linux' and 0x5413 or 0x40087468
+const TIOCGWINSZ = ffi.os == 'Linux' ? 0x5413 : 0x40087468
 
 --- `img_winsize`, as the type checker should see it.
 --- @class img.tty.Winsize
@@ -51,19 +51,19 @@ local TIOCGWINSZ = ffi.os == 'Linux' and 0x5413 or 0x40087468
 function M._window()
   -- Windows has no such call; its consoles do not show kitty graphics anyway.
   if ffi.os == 'Windows' then return nil end
-  local ws = ffi.new('img_winsize', 0) --[[@as img.tty.Winsize]]
+  const ws = ffi.new('img_winsize', 0) --[[@as img.tty.Winsize]]
   if ffi.C.img_ioctl(1, TIOCGWINSZ, ws) ~= 0 then return nil end
   return { rows = ws.ws_row, cols = ws.ws_col, width = ws.ws_xpixel, height = ws.ws_ypixel }
 end
 
 -- The most common cell size, for a terminal that keeps its pixels to itself.
-local FALLBACK_W, FALLBACK_H = 8, 16
+const FALLBACK_W, FALLBACK_H = 8, 16
 
 --- The window's size, or nil when the terminal keeps its pixels to itself: some
 --- leave the pixel fields at zero.
 --- @return img.tty.Window?
 local function measured_window()
-  local window = M._window()
+  const window = M._window()
   if not window or window.width == 0 or window.height == 0 then return nil end
   return window
 end
@@ -76,7 +76,7 @@ function M.reports_pixels() return measured_window() ~= nil end
 --- @return integer w
 --- @return integer h
 function M.cell_size()
-  local window = measured_window()
+  const window = measured_window()
   if not window then return FALLBACK_W, FALLBACK_H end
   return math.floor(window.width / window.cols), math.floor(window.height / window.rows)
 end

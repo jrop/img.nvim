@@ -5,7 +5,7 @@
 --- put shows a source rectangle of it in a box of cells. Uploading once and
 --- putting on every redraw keeps scrolling under a hundred bytes per window.
 
-local M = {}
+const M = {}
 
 --------------------------------------------------------------------------------
 -- tmux
@@ -15,7 +15,7 @@ local M = {}
 --- @param args string[]
 --- @return string?
 local function tmux(args)
-  local result = vim.system(vim.list_extend({ 'tmux' }, args), { text = true }):wait()
+  const result = vim.system(vim.list_extend({ 'tmux' }, args), { text = true }):wait()
   if result.code ~= 0 then return nil end
   return vim.trim(result.stdout or '')
 end
@@ -30,7 +30,7 @@ local pane --- @type img.TmuxPane?
 
 -- Named after an anonymous namespace, whose id is unique in the session, so
 -- setting up a pane never clears the handlers of another vendored copy of img.
-local TMUX_GROUP = 'img.tmux.' .. vim.api.nvim_create_namespace ''
+const TMUX_GROUP = 'img.tmux.' .. vim.api.nvim_create_namespace ''
 
 --- Where the pane sits in the outer terminal. A status line at the top is above
 --- `#{pane_top}`, which only counts rows inside the window.
@@ -38,15 +38,15 @@ local TMUX_GROUP = 'img.tmux.' .. vim.api.nvim_create_namespace ''
 --- @return integer row
 --- @return integer col
 local function pane_offset(id)
-  local out =
+  const out =
     tmux { 'display', '-p', '-t', id, '#{pane_top} #{pane_left} #{status} #{status-position}' }
-  local top, left, status, position = (out or ''):match '^(%d+) (%d+) (%S+) (%S+)$'
+  const top, left, status, position = (out or ''):match '^(%d+) (%d+) (%S+) (%S+)$'
   if not top then return 0, 0 end
-  local row = tonumber(top) --[[@as integer]]
-  local col = tonumber(left) --[[@as integer]]
+  const row = tonumber(top) --[[@as integer]]
+  const col = tonumber(left) --[[@as integer]]
   if position ~= 'top' or status == 'off' then return row, col end
   -- `#{status}` is `on` for one line, or the number of lines.
-  local status_rows = (tonumber(status) or 1) --[[@as integer]]
+  const status_rows = (tonumber(status) or 1) --[[@as integer]]
   return row + status_rows, col
 end
 
@@ -57,9 +57,9 @@ end
 --- @param id string
 --- @param group integer
 local function allow_passthrough(id, group)
-  local effective = tmux { 'show', '-Apv', '-t', id, 'allow-passthrough' }
+  const effective = tmux { 'show', '-Apv', '-t', id, 'allow-passthrough' }
   if effective == 'on' or effective == 'all' then return end
-  local own = tmux { 'show', '-pv', '-t', id, 'allow-passthrough' } or ''
+  const own = tmux { 'show', '-pv', '-t', id, 'allow-passthrough' } or ''
   tmux { 'set', '-p', '-t', id, 'allow-passthrough', 'on' }
 
   -- Every copy of img deletes its images at `VimLeavePre`, and tmux must still
@@ -81,22 +81,22 @@ end
 --- The pane Neovim runs in, set up on first use, or nil outside tmux.
 --- @return img.TmuxPane?
 local function tmux_pane()
-  local id = vim.env.TMUX_PANE
+  const id = vim.env.TMUX_PANE
   if not vim.env.TMUX or not id then return nil end
   if pane and pane.id == id then return pane end
 
   -- Setting up a pane replaces any earlier pane's exit and resize handlers. A
   -- session's pane never changes, but specs give each run its own, and an
   -- earlier pane's exit handler would otherwise run against the current one.
-  local group = vim.api.nvim_create_augroup(TMUX_GROUP, { clear = true })
+  const group = vim.api.nvim_create_augroup(TMUX_GROUP, { clear = true })
   allow_passthrough(id, group)
-  local row, col = pane_offset(id)
+  const row, col = pane_offset(id)
   pane = { id = id, row = row, col = col }
   -- Resizing a split or zooming moves the pane, and Neovim sees both as a resize.
   vim.api.nvim_create_autocmd('VimResized', {
     group = group,
     callback = function()
-      local current = pane
+      const current = pane
       if current then
         current.row, current.col = pane_offset(current.id)
       end
@@ -132,7 +132,7 @@ end
 --- The system zlib, or nil when the host has none. The private names bind to
 --- zlib's symbols, so they cannot collide with another module's declarations.
 --- @type table
-local ffi = require 'ffi'
+const ffi = require 'ffi'
 
 --- @return ffi.namespace*?
 local function load_zlib()
@@ -145,24 +145,24 @@ local function load_zlib()
   -- Linux has an unversioned `libz.so` only with zlib's dev package installed.
   for _, name in ipairs { 'z', 'libz.so.1' } do
     --- @type boolean, table
-    local ok, lib = pcall(ffi.load, name)
+    const ok, lib = pcall(ffi.load, name)
     if ok and pcall(function() return lib.img_zlib_compress2, lib.img_zlib_compressBound end) then
       return lib
     end
   end
 end
 
-local zlib = load_zlib()
+const zlib = load_zlib()
 
 --- `bytes` as a zlib stream, or nil without a system zlib.
 --- @param bytes string
 --- @return string?
 local function deflate(bytes)
   if not zlib then return nil end
-  local size = ffi.new('unsigned long[1]', zlib.img_zlib_compressBound(#bytes)) --[[@as integer[] ]]
+  const size = ffi.new('unsigned long[1]', zlib.img_zlib_compressBound(#bytes)) --[[@as integer[] ]]
   --- @type table
-  local out = ffi.new('uint8_t[?]', size[0])
-  local rc = zlib.img_zlib_compress2(out, size, bytes, #bytes, -1)
+  const out = ffi.new('uint8_t[?]', size[0])
+  const rc = zlib.img_zlib_compress2(out, size, bytes, #bytes, -1)
   if rc ~= 0 then error('img: zlib compression failed with code ' .. rc) end
   return ffi.string(out, size[0])
 end
@@ -175,11 +175,11 @@ end
 --- @param payload? string
 --- @return string
 local function apc(control, payload)
-  local keys = {}
+  const keys = {}
   for key, value in pairs(control) do
     table.insert(keys, key .. '=' .. value)
   end
-  return '\027_G' .. table.concat(keys, ',') .. (payload and ';' .. payload or '') .. '\027\\'
+  return '\027_G' .. table.concat(keys, ',') .. (payload ? ';' .. payload : '') .. '\027\\'
 end
 
 --- Every copy of img, and any other program on the terminal, shares the
@@ -188,27 +188,27 @@ end
 --- 32-bit limit.
 local next_id = 0
 for _, byte in ipairs { assert(vim.uv.random(4)):byte(1, 4) } do
-  next_id = (next_id * 256 + byte) % 2147483648
+  next_id = (next_id * 256 + byte) % 2_147_483_648
 end
 
 --- A fresh image id.
 --- @return integer
 function M.new_id()
-  next_id = next_id + 1
+  next_id += 1
   return next_id
 end
 
 --- The terminal limits one message's payload to 4096 bytes of base64.
-local CHUNK = 4096
+const CHUNK = 4096
 
 --- @param control table<string, string|integer>
 --- @param bytes string
 local function send_base64(control, bytes)
-  local data = vim.base64.encode(bytes)
+  const data = vim.base64.encode(bytes)
   for at = 1, #data, CHUNK do
     -- Only the first chunk carries the keys; each chunk says whether more follow.
-    local keys = at == 1 and control or {}
-    keys.m = at + CHUNK <= #data and 1 or 0
+    const keys = at == 1 ? control : {}
+    keys.m = at + CHUNK <= #data ? 1 : 0
     write(apc(keys, data:sub(at, at + CHUNK - 1)))
   end
 end
@@ -218,8 +218,8 @@ end
 local function temp_file(bytes)
   -- The terminal only deletes a file whose name carries this marker; Neovim's
   -- own temp directory, removed on exit, catches any file it never reads.
-  local path = vim.fn.tempname() .. '-tty-graphics-protocol'
-  local f = assert(io.open(path, 'wb'))
+  const path = vim.fn.tempname() .. '-tty-graphics-protocol'
+  const f = assert(io.open(path, 'wb'))
   f:write(bytes)
   f:close()
   return path
@@ -246,13 +246,13 @@ local function local_terminal() return vim.env.SSH_CONNECTION == nil and vim.env
 --- @param id integer
 --- @param source img.Source
 function M.transmit(id, source)
-  local control = { a = 't', f = 100, i = id, q = 2 }
+  const control = { a = 't', f = 100, i = id, q = 2 }
   if source.kind == 'rgba' then
     control.f, control.s, control.v = 32, source.width, source.height
   end
 
   local files = M._reads_files
-  if files == nil then files = local_terminal() end
+  files = files ?? local_terminal()
   if not files then
     control.t = 'd'
     -- PNG and file sources are compressed already, but raw pixels would cross
@@ -263,7 +263,7 @@ function M.transmit(id, source)
     else
       bytes = source.bytes
     end
-    local packed = source.kind == 'rgba' and deflate(bytes)
+    const packed = source.kind == 'rgba' and deflate(bytes)
     if packed then
       control.o, bytes = 'z', packed
     end
@@ -285,7 +285,7 @@ end
 --- @param slot img.Slot
 --- @param zindex integer
 function M.put(id, placement, slot, zindex)
-  local control = {
+  const control = {
     a = 'p',
     i = id,
     p = placement,
@@ -302,8 +302,8 @@ function M.put(id, placement, slot, zindex)
   -- A put lands at the cursor, so park the cursor there and restore it after;
   -- `C=1` keeps the terminal from moving it past the image in between. Inside
   -- tmux the cursor move reaches the outer terminal, so it counts from there.
-  local p = tmux_pane()
-  local row, col = slot.row + (p and p.row or 0), slot.col + (p and p.col or 0)
+  const p = tmux_pane()
+  const row, col = slot.row + (p?.row or 0), slot.col + (p?.col or 0)
   write(('\0277\027[%d;%dH%s\0278'):format(row, col, apc(control)))
 end
 
@@ -342,15 +342,15 @@ function M.supported()
   if vim.env.TMUX or vim.fn.has 'nvim-0.12' == 0 then return nil end
   if M._supported ~= nil then return M._supported end
 
-  local file_id, feature_id, bytes_id = M.new_id(), M.new_id(), M.new_id()
-  local replies = {} --- @type table<number, string>
+  const file_id, feature_id, bytes_id = M.new_id(), M.new_id(), M.new_id()
+  const replies = {} --- @type table<number, string>
   local feature_keys = ''
-  local autocmd = vim.api.nvim_create_autocmd('TermResponse', {
+  const autocmd = vim.api.nvim_create_autocmd('TermResponse', {
     callback = function(ev)
       -- Neovim strips the reply's closing ESC \, so the status runs to the end.
       --- @type string?, string?
-      local keys, reply = assert(ev.data).sequence:match '^\027_G([^;]*);([^\027]*)'
-      local id = keys and tonumber(keys:match 'i=(%d+)')
+      const keys, reply = assert(ev.data).sequence:match '^\027_G([^;]*);([^\027]*)'
+      const id = keys and tonumber(keys:match 'i=(%d+)')
       if keys and id == feature_id then feature_keys = keys end
       if id ~= file_id and id ~= bytes_id then return end
       replies[id] = reply
@@ -363,11 +363,11 @@ function M.supported()
   -- never will be, and waiting for the second is enough. The feature query
   -- between them is answered with U=1 only by a terminal that shows Unicode
   -- placeholders and says so (kitty 0.50 and later).
-  local through_file = vim.base64.encode(temp_file '\0\0\0')
+  const through_file = vim.base64.encode(temp_file '\0\0\0')
   write(apc({ a = 'q', i = file_id, s = 1, v = 1, f = 24, t = 't' }, through_file))
   write(apc { a = 'q', i = feature_id, e = 'T', U = 1 })
   write(apc({ a = 'q', i = bytes_id, s = 1, v = 1, f = 24, t = 'd' }, 'AAAA'))
-  vim.wait(1000, function() return replies[bytes_id] ~= nil end, 10)
+  vim.wait(1000, || -> replies[bytes_id] ~= nil, 10)
   pcall(vim.api.nvim_del_autocmd, autocmd)
   M._reads_files = replies[file_id] == 'OK'
   M._supported = replies[bytes_id] == 'OK'
@@ -382,8 +382,8 @@ end
 --- Kitty's row and column diacritics, from `rowcolumn-diacritics.txt`: the nth
 --- code point encodes the number n - 1. No rule derives them, so the protocol
 --- fixes the list, and its length bounds a virtual image to 297 cells a side.
-local DIACRITICS = vim.tbl_map(
-  function(code) return vim.fn.nr2char(assert(tonumber(code, 16))) end,
+const DIACRITICS = vim.tbl_map(
+  code -> vim.fn.nr2char(assert(tonumber(code, 16))),
   vim.split(vim.trim [[
 0305 030D 030E 0310 0312 033D 033E 033F 0346 034A 034B 034C 0350 0351 0352 0357 035B
 0363 0364 0365 0366 0367 0368 0369 036A 036B 036C 036D 036E 036F 0483 0484 0485 0486
@@ -406,7 +406,7 @@ AAB8 AABE AABF AAC1 FE20 FE21 FE22 FE23 FE24 FE25 FE26 10A0F 10A38 1D185 1D186 1
 ]], '%s+')
 ) --[[@as string[] ]]
 
-local PLACEHOLDER = vim.fn.nr2char(0x10EEEE)
+const PLACEHOLDER = vim.fn.nr2char(0x10EEEE)
 
 --- The most cells a virtual image spans in either direction.
 M.VIRTUAL_MAX = #DIACRITICS
@@ -420,11 +420,11 @@ M.VIRTUAL_MAX = #DIACRITICS
 --- @param rows integer
 --- @return string[]
 function M.placeholder_lines(id, cols, rows)
-  local high = assert(DIACRITICS[math.floor(id / 2 ^ 24) + 1])
-  local lines = {}
+  const high = assert(DIACRITICS[math.floor(id / 2 ^ 24) + 1])
+  const lines = {}
   for row = 1, rows do
-    local prefix = PLACEHOLDER .. assert(DIACRITICS[row])
-    local cells = {}
+    const prefix = PLACEHOLDER .. assert(DIACRITICS[row])
+    const cells = {}
     for col = 1, cols do
       cells[col] = prefix .. assert(DIACRITICS[col]) .. high
     end
