@@ -609,19 +609,19 @@ describe('img viewport projection', function()
     make_buffer()
     nv:run(function()
       local Img = require 'img'
-      _G.image = Img.virtual { src = Img.png(_G.PNG), cols = 4, rows = 2 }
+      _G.virtual = Img.virtual { src = Img.png(_G.PNG), cols = 4, rows = 2 }
     end)
     nv:drain()
 
     nv:run(function()
       local Img = require 'img'
-      _G.image:update { src = Img.png(_G.PNG .. 'next') }
+      _G.virtual:update { src = Img.png(_G.PNG .. 'next') }
       vim.api.nvim_buf_set_lines(_G.buf, 0, 1, false, { 'new text' })
     end)
     nv:drain()
 
     local ids = nv:run(function() return vim.tbl_keys(_G.term.images) end)
-    assert.deep_equal(ids, { nv:run(function() return _G.image.id end) })
+    assert.deep_equal(ids, { nv:run(function() return _G.virtual.id end) })
   end)
 
   it('puts the image again on a redraw that moves nothing', function()
