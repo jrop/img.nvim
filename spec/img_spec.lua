@@ -292,6 +292,7 @@ describe('img available', function()
       end
       assert.equal(Img.available(), true)
       local asked = queries()
+      assert.ok(asked > 0, 'it asked')
       assert.equal(Img.available(), true)
       assert.equal(queries(), asked)
     end)
@@ -671,10 +672,11 @@ describe('img in tmux', function()
   it('assumes the terminal supports graphics, since tmux keeps its reply', function()
     -- The terminal would answer, but tmux keeps the reply, so a query would
     -- always look like a terminal without the protocol.
-    Terminal.with({ remote = false, reply = 'OK', tmux = Terminal.tmux_pane '%20' }, function()
-      local before = vim.uv.hrtime()
+    Terminal.with({ remote = false, reply = 'OK', tmux = Terminal.tmux_pane '%20' }, function(term)
       assert.equal(Img.available(), true)
-      assert.equal((vim.uv.hrtime() - before) / 1e6 < 500, true, 'no query to wait for')
+      for _, write in ipairs(term.writes) do
+        assert.equal(write:find('a=q', 1, true), nil, 'a query went to the terminal')
+      end
     end)
   end)
 
@@ -1231,6 +1233,7 @@ describe('img on a kitty terminal', function()
       vim.api.nvim_create_autocmd = real_create
       if not ok then error(err) end
 
+      assert.ok(#created > 0, 'the image listens for events')
       for _, id in ipairs(created) do
         for _, autocmd in ipairs(vim.api.nvim_get_autocmds {}) do
           assert.not_equal(autocmd.id, id, 'autocmd ' .. id .. ' leaked past delete')

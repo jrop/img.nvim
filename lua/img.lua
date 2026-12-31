@@ -459,7 +459,7 @@ function Image:_pin(row, col)
   const now_row, now_col = self:_cell()
   row, col = row or now_row, col or now_col
   if row == nil or col == nil then error('img: place a buffer image with both row and col', 4) end
-  const bufnr = self.bufnr --[[@as integer]]
+  const bufnr = types.check(self.bufnr, 'integer')
   const line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, true)[1] or ''
   const own = self.mark and self.mark.ns == PIN ? self.mark.id : nil
   const id = vim.api.nvim_buf_set_extmark(bufnr, PIN, row, math.min(col, #line), { id = own })
@@ -470,7 +470,7 @@ end
 --- Follow the caller's extmark in place of the library's own.
 --- @param extmark { ns: integer, id: integer }
 function Image:_follow(extmark)
-  const bufnr = self.bufnr --[[@as integer]]
+  const bufnr = types.check(self.bufnr, 'integer')
   if not vim.api.nvim_buf_get_extmark_by_id(bufnr, extmark.ns, extmark.id, {})[1] then
     error(
       ('img: buffer %d has no extmark %d in namespace %d'):format(bufnr, extmark.id, extmark.ns),

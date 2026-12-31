@@ -1,5 +1,8 @@
 {
   "dependencies": {},
+  "diagnostics": {
+    "unchecked-cast": "warning"
+  },
   "libs": [
     "neovim"
   ],

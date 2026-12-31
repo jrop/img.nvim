@@ -50,12 +50,12 @@ describe('img viewport projection', function()
   --- @return spec.TerminalPlacement[]
   local function visible()
     return nv:run(function()
-      local shown = _G.term:visible() --- @type { data?: string }[]
+      local shown = _G.term:visible() --- @type (spec.TerminalPlacement & { data?: string })[]
       for _, placement in ipairs(shown) do
         placement.data = nil
       end
       return shown
-    end) --[[@as spec.TerminalPlacement[] ]]
+    end)
   end
 
   --- @return integer
@@ -109,7 +109,8 @@ describe('img viewport projection', function()
   --- @return integer
   local function screen_row(line)
     return nv:run(function(...)
-      local lnum = ... --[[@as integer]]
+      --- @type integer
+      local lnum = ...
       return vim.fn.screenpos(vim.api.nvim_get_current_win(), lnum, 1).row
     end, line)
   end

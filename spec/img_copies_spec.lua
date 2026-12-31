@@ -18,7 +18,8 @@ describe('two copies of img', function()
       --- @type string
       local spec_dir = ...
       _G.Terminal = dofile(spec_dir .. '/terminal.lua')
-      _G.load_copy = dofile(spec_dir .. '/load_copy.lua') --[[@as fun(): img]]
+      --- @type fun(): img
+      _G.load_copy = dofile(spec_dir .. '/load_copy.lua')
       _G.term = _G.Terminal.new()
       vim.api.nvim_ui_send = function(s) _G.term:write(s) end
       vim.env.SSH_CONNECTION, vim.env.SSH_TTY = nil, nil

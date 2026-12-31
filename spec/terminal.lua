@@ -10,6 +10,7 @@
 
 local Kitty = require 'img.kitty'
 local Tty = require 'img.tty'
+local types = require 'img.types'
 --- @type table
 local ffi = require 'ffi'
 
@@ -37,7 +38,8 @@ local function inflate(bytes, size)
   assert(zlib, 'a compressed upload needs the host zlib to inflate it')
   --- @type table
   local out = ffi.new('uint8_t[?]', size)
-  local len = ffi.new('unsigned long[1]', size) --[[@as integer[] ]]
+  --- @type integer[]
+  local len = ffi.new('unsigned long[1]', size)
   assert(zlib.spec_zlib_uncompress(out, len, bytes, #bytes) == 0, 'corrupt zlib payload')
   return ffi.string(out, len[0])
 end
@@ -129,9 +131,7 @@ end
 
 --- @param value? string
 --- @return integer
-local function int(value)
-  return assert(tonumber(value), 'expected a number key') --[[@as integer]]
-end
+local function int(value) return types.check(tonumber(value), 'integer', 'a number key') end
 
 --- @param keys table<string, string>
 --- @param payload string
@@ -382,6 +382,7 @@ function Terminal.with(opts, f)
     vim.system = function(cmd)
       assert(cmd[1] == 'tmux', 'only tmux is faked: ' .. table.concat(cmd, ' '))
       local result = run_tmux(tmux, vim.list_slice(cmd, 2))
+      --- @diagnostic disable-next-line: unchecked-cast A fake: img only waits for the process.
       return { wait = function() return result end } --[[@as vim.SystemObj]]
     end
   end

@@ -51,7 +51,7 @@ const TIOCGWINSZ = ffi.os == 'Linux' ? 0x5413 : 0x40087468
 function M._window()
   -- Windows has no such call; its consoles do not show kitty graphics anyway.
   if ffi.os == 'Windows' then return nil end
-  const ws = ffi.new('img_winsize', 0) --[[@as img.tty.Winsize]]
+  const ws = ffi.new('img_winsize', 0) --- @type img.tty.Winsize
   if ffi.C.img_ioctl(1, TIOCGWINSZ, ws) ~= 0 then return nil end
   return { rows = ws.ws_row, cols = ws.ws_col, width = ws.ws_xpixel, height = ws.ws_ypixel }
 end

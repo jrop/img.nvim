@@ -1,3 +1,4 @@
+local types = require 'img.types'
 --- The kitty graphics protocol: the messages img sends and the one path they take
 --- to the terminal.
 ---
@@ -42,11 +43,11 @@ local function pane_offset(id)
     tmux { 'display', '-p', '-t', id, '#{pane_top} #{pane_left} #{status} #{status-position}' }
   const top, left, status, position = (out or ''):match '^(%d+) (%d+) (%S+) (%S+)$'
   if not top then return 0, 0 end
-  const row = tonumber(top) --[[@as integer]]
-  const col = tonumber(left) --[[@as integer]]
+  const row = types.check(tonumber(top), 'integer')
+  const col = types.check(tonumber(left), 'integer')
   if position ~= 'top' or status == 'off' then return row, col end
   -- `#{status}` is `on` for one line, or the number of lines.
-  const status_rows = (tonumber(status) or 1) --[[@as integer]]
+  const status_rows = types.check(tonumber(status) or 1, 'integer')
   return row + status_rows, col
 end
 
@@ -159,7 +160,8 @@ const zlib = load_zlib()
 --- @return string?
 local function deflate(bytes)
   if not zlib then return nil end
-  const size = ffi.new('unsigned long[1]', zlib.img_zlib_compressBound(#bytes)) --[[@as integer[] ]]
+  --- @type integer[]
+  const size = ffi.new('unsigned long[1]', zlib.img_zlib_compressBound(#bytes))
   --- @type table
   const out = ffi.new('uint8_t[?]', size[0])
   const rc = zlib.img_zlib_compress2(out, size, bytes, #bytes, -1)
